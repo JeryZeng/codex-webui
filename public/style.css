@@ -958,7 +958,7 @@ html.mobile-device.mobile-wide{--sidebar-w:clamp(210px,29vw,260px)}
 .mobile-device.mobile-wide .mobile-sidebar-toggle,.mobile-device.mobile-wide .sidebar-backdrop{display:none}
 .mobile-device.mobile-wide .sidebar-search-panel{width:calc(var(--sidebar-w) - 16px)}
 
-#messageQueue:not([hidden]){display:grid;gap:4px;max-height:min(148px,22dvh);overflow:auto;margin:5px 8px;overscroll-behavior:contain}
+#messageQueue:not([hidden]){display:grid;grid-template-columns:minmax(0,1fr);gap:4px;max-height:clamp(44px,22dvh,148px);overflow:auto;margin-bottom:8px;overscroll-behavior:contain}
 #messageQueue>div{display:flex;align-items:center;gap:10px;padding-left:10px;border-radius:12px;background:color-mix(in srgb,var(--app-link) 8%,transparent)}
 #messageQueue span{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:13px}
 #messageQueue button{flex:none;color:var(--app-link);padding:0 12px;min-height:40px;font-size:13px;font-weight:600}

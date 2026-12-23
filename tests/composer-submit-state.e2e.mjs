@@ -88,8 +88,15 @@ try{
   const afterSteer=await page.evaluate(()=>({input:document.querySelector('#prompt')?.value,mode:document.querySelector('#sendButton')?.dataset.submitMode,call:window.__composerRpcCalls.find(call=>call.method==='thread/queue/add')}));
   assert.ok(afterSteer.call.params.clientUserMessageId);
   assert.equal(await page.locator('#messageQueue button').innerText(), 'Steer now');
-  await page.fill('#prompt', 'Second');
+  await page.fill('#prompt', 'Second'.repeat(80));
   await page.press('#prompt','Enter');
+  await page.locator('#messageQueue button').nth(1).waitFor();
+  const queueBox = await page.locator('#messageQueue').boundingBox();
+  const composerBox = await page.locator('#composer').boundingBox();
+  assert.ok(queueBox.y + queueBox.height < composerBox.y);
+  assert.equal(queueBox.x, composerBox.x);
+  assert.equal(queueBox.width, composerBox.width);
+  assert.ok(await page.locator('#messageQueue').evaluate(el=>el.scrollWidth===el.clientWidth));
   await page.locator('#messageQueue button').nth(1).click();
   await page.waitForFunction(()=>document.querySelectorAll('#messageQueue button').length===1);
   assert.match(await page.locator('#messageQueue').innerText(), /Change direction/);
@@ -99,6 +106,7 @@ try{
   assert.notEqual(immediate[0].params.queuedSubmissionId,String(afterSteer.call.id));
   await page.locator('#messageQueue button').click();
   await page.waitForFunction(()=>document.querySelector('#messageQueue').hidden);
+  assert.equal(await page.locator('#messageQueue').boundingBox(), null);
   await page.click('#sendButton');
   await page.waitForTimeout(100);
   const interrupt=await page.evaluate(()=>({mode:document.querySelector('#sendButton')?.dataset.submitMode,call:window.__composerRpcCalls.find(call=>call.method==='turn/interrupt')}));
