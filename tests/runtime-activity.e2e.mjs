@@ -62,6 +62,34 @@ await page.evaluate(()=>{
   if(!explore.querySelector('[data-item-id="rd"].error:not([hidden])')||!explore.lastElementChild.querySelector('.activity-summary-copy').textContent.includes('1 failed'))
     throw new Error('Failed commands must stay identifiable in a collapsed group');
   const cmd=id=>({id,type:'commandExecution',command:id,status:'completed',aggregatedOutput:id,exitCode:0});
+  const live = (method,item) => api.notify('item/'+method,{turnId:'live-group',item});
+  const empty = id => ({id,type:'reasoning',summary:[],content:[]});
+  for (let n=0; n<10; n++) {
+    live('started',empty('empty'+n));
+    live('completed',empty('empty'+n));
+    live('started',cmd('live'+n));
+    if (n!==9) live('completed',cmd('live'+n));
+  }
+  const liveStream = document.querySelector('[data-turn-id="live-group"] .turn-event-stream');
+  const summary = liveStream.querySelector('.activity-summary');
+  if(liveStream.children.length!==1 || !summary.textContent.includes('Running commands · 10') || summary.getAttribute('aria-expanded')!=='false')
+    throw new Error('Empty reasoning separated live commands or opened all their rows');
+  live('completed',cmd('live9'));
+  live('started',empty('late'));
+  live('completed',cmd('live10'));
+  live('completed',empty('late'));
+  if(liveStream.children.length!==1 || !summary.textContent.includes('Ran commands · 11'))
+    throw new Error('A late empty reasoning completion stranded separate command groups');
+  summary.click();
+  if(liveStream.querySelectorAll('.command-activity').length!==11 || liveStream.querySelector('[data-item-id="live10"] + .activity-output pre').textContent!=='live10')
+    throw new Error('Joining command groups lost the paired output');
+  live('completed',{...before,id:'tool-break'});
+  live('completed',{id:'tool1',type:'mcpToolCall',tool:'fetch'});
+  live('started',empty('tool-gap'));
+  live('completed',empty('tool-gap'));
+  live('completed',{id:'tool2',type:'dynamicToolCall',tool:'read'});
+  if(liveStream.children.length!==3 || !liveStream.lastElementChild.querySelector('.activity-summary').textContent.includes('Tool calls · 2'))
+    throw new Error('Tool calls should share a group after a commentary boundary');
   const commands=items=>api.syncTurnSnapshot({id:'commands',status:'completed',items:items.map(cmd)});
   commands(['second','first']);
   commands(['first','second']);

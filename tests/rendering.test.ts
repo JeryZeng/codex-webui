@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { isImageFile, userInputParts } from '../public/user-attachments.js';
 import { agentMessageText, isImageReference, itemImageReferences, localDownloadUrl, localImageUrl, parseFileReference, renderAssistantMarkdown, renderItemImages } from "../public/rendering.js";
 
 describe("assistant Markdown and LaTeX rendering", () => {
@@ -146,4 +147,20 @@ test("code fences highlight known languages and keep markup inert", () => {
     if (lang === "unknown") expect(html).not.toContain("hljs-");
     else expect(html).toContain("hljs-");
   }
+});
+
+test('chat photos survive live and historical input formats, including old WebUI captions', () => {
+  const path = '/workspace/tmp/attachment-abc123/one two.png';
+  const url = 'data:image/png;base64,iVBORw0KGgo=';
+  const local = {type:'localImage',path}, inline = {type:'image',url};
+  const other = 'Attached file: "/workspace/tmp/attachment-abc123/doc.pdf"';
+  expect(userInputParts([
+    {type:'text',text:'Attached file: "' + path + '"   caption\n' + other},
+    {type:'image',image_url:url}
+  ])).toEqual({images:[local,inline],text:'caption\n'+other});
+  expect(userInputParts([local,{type:'local_image',path},inline])).toEqual({images:[local,local,inline],text:''});
+  expect(userInputParts([{type:'image',url:'javascript:alert(1)'}]).images).toEqual([]);
+  expect(isImageFile({name:'photo.HEIC',type:''})).toBe(true);
+  expect(isImageFile({name:'other',type:'image/jpeg'})).toBe(true);
+  expect(isImageFile({name:'notes.txt',type:'text/plain'})).toBe(false);
 });

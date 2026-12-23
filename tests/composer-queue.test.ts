@@ -112,3 +112,42 @@ test('a browser chimes only once for successful completion and leaves iOS alerts
     }
   }
 });
+
+test('native image drafts are scoped, survive a failed send and clear on acceptance', async () => {
+  const input = {value:''}, images:any[] = [], storage = new Map();
+  let imageWrites=0;
+  const native = {postMessage:async ({key,value}:any)=>{
+    if (value === undefined) return storage.get(key) || '';
+    if (value.includes('data:image/')) imageWrites++;
+    if (value) storage.set(key,value);
+    else storage.delete(key);
+  }};
+  const old = globalThis.window;
+  try {
+    (globalThis as any).window={webkit:{messageHandlers:{codexDrafts:native}}};
+    const drafts=composerDrafts(input,()=>{},()=>{throw Error('unexpected failure')},images);
+    await drafts.open('new:project');
+    const part={type:'image',url:'data:image/png;base64,iVBORw0KGgo='};
+    images.push(part);
+    drafts.save();
+    input.value='Describe';
+    drafts.save();
+    expect(imageWrites).toBe(1);
+    await drafts.open('thread:b');
+    expect(images).toEqual([]);
+    await drafts.open('new:project');
+    expect(images).toEqual([part]);
+    const pending=drafts.submitting();
+    input.value='';
+    images.length=0;
+    pending.created('a');
+    expect(pending.restore()).toBe(true);
+    expect(images).toEqual([part]);
+    expect(input.value).toBe('Describe');
+    drafts.submitting().accepted();
+    expect(storage.size).toBe(0);
+    expect(images).toEqual([]);
+  } finally {
+    if(old)globalThis.window=old; else delete (globalThis as any).window;
+  }
+});

@@ -15,10 +15,10 @@ const body='downloaded from the Codex conversation\n';
 writeFileSync(fixture,body);
 writeFileSync(join(fixtureRoot,'preview.md'),'# Preview heading\n\n**Bold text**\n\n<img src="https://preview.invalid/image.png">\n<script>window.previewScriptRan=true</script>');
 writeFileSync(join(fixtureRoot,'large.log'),'first line\nsecond line\nthird line\n'+'a'.repeat(512*1024));
-const server=Bun.spawn(['bun','run','server.ts'],{cwd:root,env:{...process.env,HOST:'127.0.0.1',PORT:String(port)},stdout:'ignore',stderr:'ignore'});
+const server=Bun.spawn(['bun','--no-env-file','run','server.ts'],{cwd:root,env:{...process.env,HOST:'127.0.0.1',PORT:String(port)},stdout:'ignore',stderr:'ignore'});
 let browser;
 let uploadedDirectory;
-const pastedFiles=[];
+
 
 try{
   for(let attempt=0;attempt<80;attempt++){
@@ -45,13 +45,13 @@ try{
 
   browser=await chromium.launch(launchOptions());
   const page=await browser.newPage({acceptDownloads:true,viewport:{width:1000,height:720}});
-  await page.goto(base,{waitUntil:'networkidle'});
+  await page.goto(base,{waitUntil:'domcontentloaded'});
   await page.waitForFunction(()=>globalThis.__codexWebuiDebug);
-  const screenshot='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jL9sAAAAASUVORK5CYII=';
+  const screenshot='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
   await page.locator('#prompt').fill('Look at this screenshot');
   const uploads=[];
-  page.on('response',response=>{
-    if(response.url().includes('/api/files/upload?'))uploads.push(response.json().then(result=>pastedFiles.push(result.path)));
+  page.on('request',request=>{
+    if(request.url().includes('/api/files/upload')) uploads.push(request.url());
   });
   const imagePastePrevented=await page.evaluate(screenshot=>{
     const prompt=document.querySelector('#prompt'),clipboard=new DataTransfer();
@@ -61,11 +61,23 @@ try{
     const first=paste(),second=paste();
     return !first&&!second;
   },screenshot);
-  if(!imagePastePrevented)throw new Error('Image-only paste should be handled by the attachment uploader');
-  await page.waitForFunction(()=>document.querySelector('#prompt').value.split('Attached file: ').length===3);
-  await Promise.all(uploads);
-  if(pastedFiles.length!==2||pastedFiles.some(path=>dirname(dirname(path))!==join(root,'tmp')||!readFileSync(path).equals(Buffer.from(screenshot,'base64'))))throw new Error('Pasted images did not upload to tmp with their original bytes');
-  if(!(await page.locator('#prompt').inputValue()).startsWith('Look at this screenshot'))throw new Error('Pasting an image replaced the draft');
+  if(!imagePastePrevented)throw new Error('Image-only paste should be handled by the composer');
+  const waitForPhotos = count=>page.waitForFunction(({count,src})=>{
+    const photos = [...document.querySelectorAll('#composerImages img')];
+    return photos.length===count && photos.every(img=>img.src===src && img.naturalWidth>0);
+  }, {count,src:'data:image/png;base64,'+screenshot});
+  await waitForPhotos(2);
+  await page.locator('#composerImages .message-image-button').first().click();
+  await page.locator('#imageViewer[open]').waitFor();
+  await page.click('#closeImageViewer');
+  await page.locator('#composerImages .remove-image').first().click();
+  await waitForPhotos(1);
+  await page.reload({waitUntil:'domcontentloaded'});
+  await waitForPhotos(1);
+  if(await page.inputValue('#prompt')!=='Look at this screenshot')throw new Error('Pasting an image changed the draft');
+  await page.click('#composerImages .remove-image');
+  await waitForPhotos(0);
+  if(uploads.length)throw new Error('An unsent photo was uploaded');
   const textPasteAllowed=await page.evaluate(()=>{
     const clipboardData=new DataTransfer();
     clipboardData.setData('text/plain','Plain text');
@@ -105,9 +117,6 @@ try{
 }finally{
   if(uploadedDirectory&&dirname(uploadedDirectory)===join(root,'tmp'))rmSync(uploadedDirectory,{recursive:true,force:true});
   await browser?.close();
-  for(const path of pastedFiles){
-    if(path&&dirname(dirname(path))===join(root,'tmp'))rmSync(dirname(path),{recursive:true,force:true});
-  }
   server.kill();
   await server.exited;
   rmSync(fixtureRoot,{recursive:true,force:true});

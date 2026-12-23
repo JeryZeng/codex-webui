@@ -76,9 +76,19 @@ try {
     const page=await browser.newPage({viewport:{width:390,height:800},isMobile:true,hasTouch:true,colorScheme:sse?'dark':'light'});
     page.setDefaultTimeout(7000);
     page.on('pageerror',e=>{errors.push(e.message);console.error(e.message)});
+    // The app retains its SSH-scoped store when the tunnel origin changes.
+    const memory = new Map();
+    await page.exposeFunction('nativeDraft',({key,value})=>{
+      assert.match(key,/^(thread|new):/);
+      if (value===undefined) return memory.get(key) || '';
+      if (value) memory.set(key,value);
+      else memory.delete(key);
+      return '';
+    });
     await page.addInitScript(sse=>{
       if(sse)window.WebSocket=undefined;
-      window.webkit={messageHandlers:{mobile:{postMessage(data){if(data.kind==='ready')window.ready=true}}}};
+      if(window===window.top)localStorage.clear();
+      window.webkit={messageHandlers:{codexDrafts:{postMessage:window.nativeDraft},mobile:{postMessage(data){if(data.kind==='ready')window.ready=true}}}};
     },sse);
     if(withNativeBridge)await page.addInitScript({path:bridge});
     else await page.addInitScript(()=>{window.codexMobileAdaptive=true});
@@ -169,12 +179,31 @@ try {
   assert.equal(await first.inputValue('#prompt'),'');
   await first.fill('#prompt','Unrelated draft');
   await first.evaluate(()=>window.__codexWebuiDebug.openThread('mobile'));
-  assert.equal(await first.inputValue('#prompt'),'Unsent draft\n> quoted');
+  await first.waitForFunction(()=>document.querySelector('#prompt').value==='Unsent draft\n> quoted');
+  const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  await first.setInputFiles('#composerFileInput',{name:'photo.png',mimeType:'image/png',buffer:Buffer.from(png,'base64')});
+  await first.waitForFunction(()=>document.querySelector('#composerImages img')?.naturalWidth);
   await first.reload();
   await first.waitForFunction(()=>window.ready);
   await first.locator('.question-card').waitFor();
   assert.equal(await first.locator('.question-card').count(),1);
   assert.equal(await first.inputValue('#prompt'),'Unsent draft\n> quoted');
+  await first.waitForFunction(()=>document.querySelector('#composerImages img')?.naturalWidth);
+  assert.equal(await first.evaluate(()=>window.__codexWebuiDebug.state.active?.id),'mobile');
+  const foreground = await first.evaluate(async()=>{
+    const root=document.querySelector('#conversation');
+    const frame=()=>new Promise(resolve=>requestAnimationFrame(resolve));
+    const child=root.firstElementChild;
+    root.scrollTop=0;
+    await frame();
+    document.dispatchEvent(new Event('visibilitychange'));
+    await frame();
+    const painting=root.classList.contains('repainting');
+    await frame();
+    return {painting,finished:!root.classList.contains('repainting'),same:child===root.firstElementChild,top:root.scrollTop};
+  });
+  assert.deepEqual(foreground,{painting:true,finished:true,same:true,top:0});
+  await first.click('#composerImages .remove-image');
   const form=first.locator('.question-card');
   await form.locator('input[type=radio]').last().check();
   await form.locator('textarea').nth(0).fill('Green');

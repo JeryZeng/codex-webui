@@ -62,6 +62,12 @@ try {
   await second.tap({position:{x:size.width-20,y:size.height/2}});
   await page.waitForTimeout(250);
   assert.deepEqual(reads,['one','two']);
+  await page.fill('#prompt','pending');
+  await toggle.tap();
+  await second.tap();
+  assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+  assert.equal(await page.inputValue('#prompt'),'pending');
+  assert.deepEqual(reads,['one','two'],'tapping the active thread must only close the sidebar');
   await toggle.tap();
   await visibleDelete.tap();
   const dialog=page.locator('#deleteThreadDialog');

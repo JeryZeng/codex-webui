@@ -76,6 +76,28 @@ try {
     const root = document.querySelector('#conversation');
     return root.scrollTop > 240 && root.scrollHeight - root.clientHeight - root.scrollTop < 2;
   });
+  // The last turn can grow after opening, and the composer can change height
+  // while a local draft is being restored.
+  const lateGap = await root.evaluate(async root => {
+    root.lastElementChild.style.paddingBottom='320px';
+    document.querySelector('#prompt').style.height='120px';
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    return root.scrollHeight - root.clientHeight - root.scrollTop;
+  });
+  assert(Math.abs(lateGap)<2, 'Opening left a gap after a late layout change');
+  const beforeRepeat = calls.length;
+  const repeat = await root.evaluate(async root => {
+    const frame = () => new Promise(resolve=>requestAnimationFrame(resolve));
+    const item = root.lastElementChild;
+    root.scrollTop -= 400;
+    await frame();
+    const top = root.scrollTop;
+    document.querySelector('.thread-item.active').click();
+    await frame();
+    return {same:item===root.lastElementChild,top,after:root.scrollTop};
+  });
+  assert(repeat.same && repeat.top===repeat.after);
+  assert.equal(calls.length,beforeRepeat,'Clicking the active thread re-read its history');
   const anchorOffset = scroll => root.evaluate((root, scroll) => {
     if (scroll) root.scrollTop = 110;
     const anchor = root.querySelector('[data-user-turn-id="turn-8"]');
@@ -183,6 +205,7 @@ try {
   await page.locator('#changeList [data-path="file-2"]').waitFor();
   await page.click('#closeSidePanel');
 
+  assert(await open('legacy'));
   assert(await open('panels'));
   await page.click('#toggleSidePanel');
   await page.click('[data-side-panel-action="review"]');

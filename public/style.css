@@ -969,3 +969,17 @@ html.mobile-device.mobile-wide{--sidebar-w:clamp(210px,29vw,260px)}
 .activity-group.commands .activity-detail{white-space:normal;overflow-wrap:anywhere}
 .activity-group.commands .activity-item.error .activity-name{color:var(--app-error,#d45346)}
 .activity-group.commands .activity-summary .activity-chevron{opacity:.75}
+
+#composerImages:not([hidden]){display:flex;gap:8px;overflow-x:auto;overscroll-behavior-x:contain;padding:10px 12px 0}
+#composerImages>div{position:relative;flex:none}
+#composerImages .message-image-button{width:clamp(52px,10dvh,80px);aspect-ratio:1;padding:0}
+#composerImages .message-image,.user-images .message-image,#messageQueue .message-image{width:100%;height:100%;object-fit:cover}
+#composerImages .remove-image{position:absolute;right:2px;top:2px;width:26px;height:26px;border-radius:50%;background:#000a;color:#fff;display:grid;place-items:center}
+#composerImages .remove-image .icon-slot{width:14px;height:14px}
+#messageQueue .message-image-button{width:34px;height:34px;min-height:0;padding:0;border-radius:6px}
+.user-images{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
+.user-images.with-caption{margin-bottom:6px}
+.user-images .message-image-button{width:clamp(72px,22vw,118px);aspect-ratio:1;padding:0}
+.user-images .message-image-button:only-child{width:min(240px,50vw);aspect-ratio:auto}
+.user-images .message-image-button:only-child img{object-fit:contain;height:auto;max-height:30dvh}
+.conversation.repainting{transform:translateZ(0)}

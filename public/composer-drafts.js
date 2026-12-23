@@ -1,18 +1,66 @@
+// Images can exceed localStorage quotas. Keep them separate from text so an
+// edit to a caption doesn't rewrite megabytes to the device on every keypress.
+let database;
+// Record the current selection synchronously. If navigation aborts a pending
+// IndexedDB update, never restore a photo the user has already removed.
+const photoIds = new WeakMap();
+function photoId(part) {
+  if (!photoIds.has(part)) photoIds.set(part, crypto.getRandomValues(new Uint32Array(4)).join('-'));
+  return photoIds.get(part);
+}
+async function browserImages(key, parts) {
+  const selectionKey = 'codex-webui-images:' + key;
+  const value = parts?.map(part=>({id:photoId(part),part}));
+  if (value?.length) localStorage.setItem(selectionKey,JSON.stringify(value.map(entry=>entry.id)));
+  else if (value) localStorage.removeItem(selectionKey);
+  database ??= new Promise((resolve,reject) => {
+    const request = indexedDB.open('codex-webui-drafts',1);
+    request.onupgradeneeded = () => request.result.createObjectStore('images');
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  const db = await database;
+  const result = await new Promise((resolve,reject) => {
+    const transaction = db.transaction('images',value === undefined ? 'readonly' : 'readwrite');
+    const store = transaction.objectStore('images');
+    const request = value === undefined ? store.get(key) : value.length ? store.put(value,key) : store.delete(key);
+    transaction.oncomplete = () => resolve(request.result);
+    transaction.onabort = () => reject(transaction.error);
+  });
+  if (value) return;
+  const selected = new Set(JSON.parse(localStorage.getItem(selectionKey) || '[]'));
+  return (result || []).filter(entry=>selected.has(entry.id)).map(({id,part})=>{
+    photoIds.set(part,id);
+    return part;
+  });
+}
+
 // WKWebView uses an ephemeral store and a new loopback port for each tunnel.
 // The app scopes the native store to the authenticated SSH destination.
-export function composerDrafts(input, refresh, warn) {
+export function composerDrafts(input, refresh, warn, images = []) {
   const native = window.webkit?.messageHandlers?.codexDrafts;
-  const prefix = 'codex-webui-draft:';
-  let key, generation = 0, warned = false;
+  const prefix = 'codex-webui-draft:', marker = '\u001ecodex-images:';
+  let key, generation = 0, warned = false, savedImages = [];
   const edits = new Map();
   function storageError() {
     if (!warned) warn();
     warned = true;
   }
-  function write(id, value) {
+  async function photos(id, parts) {
+    if (!native) return browserImages(id,parts);
+    const key = 'thread:@images:' + id;
+    if (parts === undefined) return JSON.parse(await native.postMessage({key}) || '[]');
+    await native.postMessage({key,value:parts.length ? JSON.stringify(parts) : ''});
+  }
+  function write(id, text, parts, force=false) {
     if (!id) return;
     edits.set(id, (edits.get(id) || 0) + 1);
+    const value = parts.length || text.startsWith(marker) ? marker + text : text;
     try {
+      if (force || id !== key || parts.length !== savedImages.length || parts.some((p,i)=>p !== savedImages[i])) {
+        photos(id,parts).catch(storageError);
+        if (id === key) savedImages = parts.slice();
+      }
       if (native) native.postMessage({key:id, value}).catch(storageError);
       else if (value) localStorage.setItem(prefix + id, value);
       else localStorage.removeItem(prefix + id);
@@ -21,45 +69,57 @@ export function composerDrafts(input, refresh, warn) {
   async function open(id) {
     key = id;
     const ticket = ++generation, version = edits.get(id);
+    const current = () => ticket === generation && version === edits.get(id) && !input.value && !images.length;
     input.value = '';
+    images.length = 0;
+    savedImages = [];
     refresh();
     try {
-      const value = native ? await native.postMessage({key:id}) : localStorage.getItem(prefix + id);
-      if (ticket !== generation || version !== edits.get(id) || input.value) return;
-      input.value = value || '';
+      const value = (native ? await native.postMessage({key:id}) : localStorage.getItem(prefix + id)) || '';
+      if (!current()) return;
+      if (value.startsWith(marker)) {
+        const parts = await photos(id).catch(storageError);
+        if (!current()) return;
+        input.value = value.slice(marker.length);
+        if (Array.isArray(parts)) {
+          images.push(...parts);
+          savedImages = parts;
+        }
+      } else input.value = value;
     } catch { storageError(); }
     refresh();
   }
-  function save() { write(key, input.value); }
+  function save() { write(key,input.value,images.slice()); }
   function submitting() {
-    const draft = { key, value:input.value };
+    const draft = { key, value:input.value, images:images.slice() };
     save();
     draft.version = edits.get(key);
     return {
       created(id) {
         // The first successful thread/start gives a new chat its permanent ID.
         const unchanged = edits.get(draft.key) === draft.version;
-        const value = unchanged ? draft.value : input.value;
-        write(draft.key, '');
+        write(draft.key, '', []);
         key = draft.key = 'thread:' + id;
-        write(key, value);
+        write(key, unchanged ? draft.value : input.value, unchanged ? draft.images : images.slice());
         draft.version = unchanged ? edits.get(key) : null;
       },
       accepted() {
         if (edits.get(draft.key) !== draft.version) return;
-        write(draft.key, '');
+        write(draft.key, '', []);
         if (key === draft.key && input.value === draft.value) {
           input.value = '';
+          images.length = 0;
           refresh();
         }
       },
       restore() {
-        if (key !== draft.key || input.value || edits.get(key) !== draft.version) return false;
+        if (key !== draft.key || input.value || images.length || edits.get(key) !== draft.version) return false;
         input.value = draft.value;
+        images.push(...draft.images);
         refresh();
         return true;
       },
     };
   }
-  return {open,save,submitting,remove:id=>write('thread:' + id, '')};
+  return {open,save,submitting,remove:id=>write('thread:' + id, '', [], true)};
 }

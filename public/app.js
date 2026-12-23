@@ -1,3 +1,4 @@
+import { imageButton, isImageFile, maxImageBytes, readImage, userInputParts } from './user-attachments.js';
 import { completionSound } from './completion-sound.js';
 import { composerDrafts } from './composer-drafts.js';
 import { messageQueue } from './message-queue.js';
@@ -130,8 +131,7 @@ function setStatus(kind,text){
 async function loadInitial(refreshAccount=false){
   loadAccount(refreshAccount);
   if(state.active)queue.refresh();
-  const remembered=localStorage.getItem(ACTIVE_THREAD_STORAGE_KEY);
-  const restore=!state.active&&remembered?openThread(remembered):null;
+  const restore = !state.active ? restoreLastThread() : null;
   const list=$('#threadList'),modelButton=$('#modelButton');
   const finishList=beginPending(list),finishModels=beginPending(modelButton);
   if(!state.models.length)$('#modelLabel').textContent=t('Loading models…');
@@ -324,10 +324,31 @@ function clearConversationRuntime(){
   answeredQuestions.clear();
   stopHistoryAnchor();
   clearHistoryControls();
+  stopOpeningFollow();
   historyScrollTop=0;
   readingHistory=false;
   for(const animation of state.motion.values())animation?.destroy?.();state.items.clear();state.turns.clear();state.activities.clear();state.activityItems.clear();state.sideTasks.clear();state.dividers.clear();state.motion.clear();state.requestCards.clear();renderSideTasks()}
-function rememberActiveThread(id){mobileState("active",id);if(id)localStorage.setItem(ACTIVE_THREAD_STORAGE_KEY,String(id));else localStorage.removeItem(ACTIVE_THREAD_STORAGE_KEY)}
+// The app's existing draft bridge accepts thread: keys, scoped to this SSH
+// destination. Reserve a non-UUID key for navigation across loopback ports.
+const lastThreadKey = 'thread:@last-opened';
+function rememberActiveThread(id) {
+  mobileState('active',id);
+  if (id) localStorage.setItem(ACTIVE_THREAD_STORAGE_KEY,id);
+  else localStorage.removeItem(ACTIVE_THREAD_STORAGE_KEY);
+  const native = window.webkit?.messageHandlers?.codexDrafts;
+  native?.postMessage({key:lastThreadKey,value:id || ''}).catch(()=>{});
+}
+async function restoreLastThread() {
+  const generation = activeThreadSyncGeneration;
+  const native = window.webkit?.messageHandlers?.codexDrafts;
+  let id = localStorage.getItem(ACTIVE_THREAD_STORAGE_KEY);
+  if (native) {
+    try { id = await native.postMessage({key:lastThreadKey}) || id; }
+    catch { /* Fall back to the current WebView if the app store is unavailable. */ }
+  }
+  if (!id || generation !== activeThreadSyncGeneration || state.active || !state.connected) return;
+  return openThread(id, null, true);
+}
 function startNewTask(){
   const wasReading=Boolean(state.active||$('#conversation').getAttribute('aria-busy')==='true');
   setMobileSidebarOpen(false);
@@ -692,21 +713,23 @@ $('#conversation').addEventListener('scroll', event => {
   if (historyAnchor && top !== historyAnchor.scrollTop) stopHistoryAnchor();
   if (nearConversationBottom(root)) readingHistory = false;
   else if (top < historyScrollTop) readingHistory = true;
+  if (top < historyScrollTop) stopOpeningFollow();
   const history = state.turnWindow;
   if (top < historyScrollTop && top < 240 && history && !history.retryRequired) void loadOlderTurns(history);
   historyScrollTop = top;
 }, {passive: true});
 
-async function openThread(id,fallbackSummary=null){
+async function openThread(id,fallbackSummary=null,restoring=false){
+  setMobileSidebarOpen(false);
+  if (state.active?.id === id && !$('#conversation').querySelector(':scope > [data-notice=error]')) return true;
   finishConversationRead();
   const navigationRequest=threadNavigationRequestGate.next();
-  setMobileSidebarOpen(false);
   const listedSummary=state.threads.find(x=>x.id===id),summary=listedSummary||fallbackSummary;
-  const deferred=Boolean(fallbackSummary&&!listedSummary),provisional=Boolean(!deferred&&summary);
+  const deferred=Boolean(fallbackSummary&&!listedSummary),provisional=Boolean(!restoring&&!deferred&&summary);
   const root=$('#conversation');
   if(!deferred){
     resetActiveThreadSync();
-    rememberActiveThread(id);
+    mobileState("active",id);
     if(provisional){prepareThread(summary);renderHeader();renderThreads()}
     else {beginComposerDraft();setActiveTurnId('')}
   }
@@ -742,6 +765,15 @@ async function openThread(id,fallbackSummary=null){
     return true;
   }catch(e){
     if(!isCurrent())return false;
+    if (restoring) {
+      if (e?.silentTransportSwitch) return false;
+      if (bridgeErrorCode(e) === THREAD_NOT_FOUND) rememberActiveThread(null);
+      else mobileState('active',null);
+      finishConversationRead();
+      showEmpty();
+      setMobileSidebarOpen(true);
+      return false;
+    }
     if(deferred){toast(e?.message||'Could not load side task');return false}
     if(!summary||state.active?.id!==id){if(!state.active)showEmpty();return false}
     if(root.querySelector('.turn'))toast('Could not load history. Send a message to start fresh.');
@@ -812,8 +844,24 @@ function renderTurn(turn,root=$('#conversation'),preserveItems=null){
   if(stream&&!preserveItems)reconcileTurnStream(turn.id,stream,events);
   syncWorkedForDivider(turn.id,turnDurationMs(turn));
 }
-function textFromInput(content=[]){return content.filter(x=>x.type==='text').map(x=>x.text).join('\n')}
-function claimOptimisticUser(item,root){if(String(item.id).startsWith('local-'))return null;const text=textFromInput(item.content),candidates=[...root.querySelectorAll('.user-turn[data-optimistic-user="true"]')];const el=candidates.find(node=>node.querySelector('.user-message')?.textContent===text);if(!el)return null;for(const[id,node]of state.items)if(node===el)state.items.delete(id);delete el.dataset.optimisticUser;state.items.set(item.id,el);return el}
+const renderedInputs = new WeakMap();
+function sameInput(a, b) {
+  return a?.text === b.text && a.images.length === b.images.length &&
+    a.images.every((part,i)=>part.path === b.images[i].path && part.url === b.images[i].url);
+}
+function claimOptimisticUser(item,root) {
+  if (String(item.id).startsWith('local-')) return null;
+  const content = userInputParts(item.content);
+  const candidates = [...root.querySelectorAll('.user-turn[data-optimistic-user="true"]')];
+  const clientId = item.clientId || item.client_id;
+  const el = clientId ? state.items.get('local-' + clientId) :
+    candidates.find(node => sameInput(renderedInputs.get(node),content));
+  if (!el) return null;
+  for (const [id,node] of state.items) if (node === el) state.items.delete(id);
+  delete el.dataset.optimisticUser;
+  state.items.set(item.id,el);
+  return el;
+}
 function placeUserMessage(el,turnId,root,steering){
   const timeline=state.turns.get(turnId);
   const inStream=steering??Boolean(root.querySelector(`.user-turn[data-user-turn-id="${CSS.escape(turnId)}"]`)
@@ -857,7 +905,7 @@ function upsertItem(item,turnId,root=$('#conversation'),live=true,steering){
     };
     if(!summarizeActivity(item).active&&!activityOutput(item)){
       const group=state.turns.get(turnId)?.querySelector(`[data-item-id="${CSS.escape(String(item.id))}"]`)?.closest('[data-agent-activity-group]');
-      group?.remove();
+      if (group) removeEmptyReasoning(group);
       state.activityItems.get(turnId)?.delete(String(item.id));
       syncWorkedForDivider(turnId);
       return;
@@ -889,12 +937,21 @@ function upsertItem(item,turnId,root=$('#conversation'),live=true,steering){
   }
   if(item.type==='userMessage'){
     if(steering!==undefined&&steering!==(el.parentElement!==root))placeUserMessage(el,turnId,root,steering);
-    const body=el.querySelector('.user-message'),text=textFromInput(item.content);
-    const reply=parseQuestionReply(text);
-    if(reply){
+    const body = el.querySelector('.user-message'), content = userInputParts(item.content);
+    const reply = parseQuestionReply(content.text);
+    if (reply) {
       renderQuestionReply(body,reply,answeredQuestions,item.id);
       syncAsyncQuestions(turnId);
-    }else body.textContent=text;
+    } else if (!sameInput(renderedInputs.get(el), content)) {
+      body.textContent = content.text;
+      if (content.images.length) {
+        const gallery = document.createElement('div');
+        gallery.className = content.text ? 'user-images with-caption' : 'user-images';
+        for (const part of content.images) gallery.append(imageButton(part, t('Image')));
+        body.prepend(gallery);
+      }
+    }
+    renderedInputs.set(el, content);
 
   }
   const questions=item.type==='agentMessage'&&asyncQuestions(item);
@@ -942,16 +999,27 @@ function createActivityGroup(stream,itemId,standalone=false){
   stream.append(activity);
   return activity;
 }
+function canGroupActivity(node) {
+  return node?.matches('[data-agent-activity-group]:not([data-standalone])') && !node.querySelector('.approval-card');
+}
+function removeEmptyReasoning(group) {
+  // Empty reasoning often arrives between two live commands. Its completion
+  // can arrive after the next command has already started in a separate group.
+  const left = group.previousElementSibling, right = group.nextElementSibling;
+  group.remove();
+  if (!canGroupActivity(left) || !canGroupActivity(right)) return;
+  left.querySelector('.activity-items').append(...right.querySelector('.activity-items').children);
+  right.remove();
+  updateActivitySummary(left);
+}
 function ensureActivity(turnId, root, itemId, standalone=false) {
   const turn = ensureTurnTimeline(turnId, root), stream = turn.querySelector('.turn-event-stream');
   const existing = itemId && turn.querySelector(`[data-item-id="${CSS.escape(String(itemId))}"]`)?.closest('[data-agent-activity-group]');
   if (existing) return existing;
-  let activity = state.activities.get(turnId);
-  if (standalone || !activity?.isConnected || activity.parentElement !== stream || stream.lastElementChild !== activity
-    || activity.dataset.standalone || activity.querySelector('.approval-card')) {
-    activity = createActivityGroup(stream, itemId, standalone);
-    state.activities.set(turnId, activity);
-  }
+  // Use the last visible block, never a cached group that may have been removed.
+  const tail = stream.lastElementChild;
+  const activity = !standalone && canGroupActivity(tail) ? tail : createActivityGroup(stream, itemId, standalone);
+  state.activities.set(turnId, activity);
   return activity;
 }
 function joinActivityText(value){if(typeof value==='string')return value;if(Array.isArray(value))return value.filter(part=>typeof part==='string').join('\n');return''}
@@ -1045,14 +1113,16 @@ function updateActivitySummary(activity) {
   summary.classList.toggle('loading-shimmer', !!activeItem);
   setActivitySummaryIcon(activity, activeItem || completedActivityPrimaryItem(items));
   compactReadRows(rows, data);
-  if (commands && items.length > 1) {
-    const label = exploring ? (activeItem ? 'Exploring' : 'Explored') :
-      (activeItem ? 'Running commands' : 'Ran commands');
+  const tools = items.some(item => ['mcpToolCall','dynamicToolCall'].includes(item.type));
+  if ((commands || tools) && items.length > 1) {
+    const label = tools ? (activeItem ? 'Running tools' : 'Tool calls') :
+      exploring ? (activeItem ? 'Exploring' : 'Explored') : (activeItem ? 'Running commands' : 'Ran commands');
     summary.textContent = t(label) + ' · ' + items.length + (failed ? ' · ' + t('{count} failed', {count:failed}) : '');
   } else {
     summary.textContent = activeItem ? summarizeActivity(activeItem).label : completedActivitySummary(items);
   }
-  setActivityGroupOpen(activity, items.length === 1 || (savedActivityGroupExpansion(activity) ?? (!!activeItem || exploring)));
+  const openByDefault = exploring || (!!activeItem && !commands && !tools);
+  setActivityGroupOpen(activity, items.length === 1 || (savedActivityGroupExpansion(activity) ?? openByDefault));
   syncWorkedForDivider(turnId);
 }
 function addActivity(item,activity,id=activityItemId(item)){const data=summarizeActivity(item),turn=activity.closest('[data-turn-id]'),turnId=turn.dataset.turnId,items=state.activityItems.get(turnId)||new Map,box=activity.querySelector('.activity-items');items.set(id,item);state.activityItems.set(turnId,items);let row=box.querySelector(`[data-item-id="${CSS.escape(id)}"]`);if(!row){row=document.createElement('div');row.className='activity-item entering';row.dataset.itemId=id;box.append(row);const out=document.createElement('div');out.className='activity-output';box.append(out)}const imageView=item.type==='imageView',reasoning=item.type==='reasoning',command=item.type==='commandExecution'&&data.category==='command',fileChange=item.type==='fileChange',wasActive=row.dataset.activityWasActive==='true',savedExpanded=savedActivityItemExpansion(row),existingExpanded=row.dataset.expansionInitialized?row.classList.contains('expanded'):imageView,expanded=reasoning?(data.active?true:wasActive?false:(savedExpanded??existingExpanded)):(savedExpanded??existingExpanded);row.dataset.expansionInitialized='true';row.dataset.activityWasActive=String(data.active);row.className=`activity-item ${command?'command-activity ':''}${reasoning?'reasoning-activity ':''}${imageView?'image-activity ':''}${fileChange?'file-change-activity ':''}${data.active?'active':'settled'} ${data.tone}`;if(command){state.motion.get(row)?.destroy();state.motion.delete(row);row.innerHTML=`<span class="activity-command-icon">${icons.terminal}</span><div class="activity-copy"><div class="activity-name ${data.active?'loading-shimmer':''}">${escapeHtml(commandRowSummary(item,data,expanded))}</div></div><span class="activity-command-chevron">${icons.chevron}</span>`}else if(reasoning){state.motion.get(row)?.destroy();state.motion.delete(row);row.innerHTML=`<div class="activity-copy"><div class="activity-name ${data.active?'loading-shimmer':''}">${escapeHtml(data.label)}</div></div><span class="activity-reasoning-chevron">${icons.chevron}</span>`}else{const detail=shortPath(data.detail||'');row.innerHTML=`${motionIcon(data.animation)}<div class="activity-copy"><div class="activity-name ${data.active?'loading-shimmer':''}"><span class="activity-label">${escapeHtml(data.label)}</span>${detail?` <span class="activity-detail">${escapeHtml(detail)}</span>`:''}</div></div><span class="activity-result">${fileChange?icons.chevron:''}</span>`}const out=row.nextElementSibling;renderActivityOutput(out,item,data);const reasoningOutput=reasoning&&!!activityOutput(item),expandable=imageView||command||fileChange||(reasoning&&!data.active&&reasoningOutput)||(!reasoning&&!isExplorationActivity(item,data)&&!!activityOutput(item));if(reasoning&&data.active&&reasoningOutput){row.removeAttribute('role');row.removeAttribute('aria-expanded');row.tabIndex=-1;row.classList.add('expanded')}else if(expandable){row.setAttribute('role','button');row.tabIndex=0;setActivityExpanded(row,expanded)}else{row.removeAttribute('role');row.removeAttribute('aria-expanded');row.tabIndex=-1;row.classList.remove('expanded')}row.onclick=expandable?()=>{const next=!row.classList.contains('expanded');setActivityExpanded(row,next,true);if(command)updateCommandRowSummary(row,item,data,next)}:null;row.onkeydown=expandable?event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();row.click()}}:null;if(!command&&!reasoning){if(data.active)mountMotion(row,data.animation);else stopMotion(row,data.tone)}updateActivitySummary(activity);return row}
@@ -1185,8 +1255,10 @@ window.codexMobileOpen=async({threadId,turnId,requestKey})=>{
     state.items.get(requestKey.slice(6))?.querySelector('.question-card:not([hidden])'):null;
   if(requestKey&&!card)toast(t('Request expired or already answered'));
   const target=card||state.turns.get(turnId);
-  if(target?.isConnected)target.scrollIntoView({block:card?'center':'end'});
-  else $('#conversation').scrollTop=$('#conversation').scrollHeight;
+  if (target?.isConnected) {
+    stopOpeningFollow();
+    target.scrollIntoView({block:card?'center':'end'});
+  } else $('#conversation').scrollTop=$('#conversation').scrollHeight;
   return true;
 };
 function onServerRequest(req){
@@ -1267,18 +1339,43 @@ async function resumeActiveThread() {
 }
 const attachmentButton = document.querySelector('[data-composer-control="add"]');
 const attachmentInput = $('#composerFileInput');
-let attachmentUploadQueue = Promise.resolve();
-let pendingAttachmentUploads = 0;
+let attachmentQueue = Promise.resolve();
+let pendingAttachments = 0, pendingImages = 0;
 let composerDraftId = 0;
-let activeUploadController = null;
-const drafts = composerDrafts($('#prompt'), resizePrompt, () => toast(t('Draft storage unavailable')));
+let activeAttachmentController = null;
+const composerImages = [];
+function refreshAttachments() {
+  const tray = $('#composerImages');
+  tray.hidden = !composerImages.length;
+  tray.replaceChildren(...composerImages.map((part,index) => {
+    const tile = document.createElement('div');
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'remove-image';
+    remove.setAttribute('aria-label', t('Remove image {index}', {index:index + 1}));
+    remove.innerHTML = codexIcon('x');
+    remove.onclick = () => {
+      composerImages.splice(index, 1);
+      drafts.save();
+      refreshAttachments();
+    };
+    tile.append(imageButton(part, t('Image')), remove);
+    return tile;
+  }));
+  resizePrompt();
+}
+const drafts = composerDrafts($('#prompt'), refreshAttachments, () => toast(t('Draft storage unavailable')), composerImages);
+function hasComposerInput() {
+  return composerImages.length > 0 || !!$('#prompt').value.trim();
+}
 const queue = messageQueue($('#messageQueue'), {
   rpc, t, toast, current: () => state.active?.id, turn: activeTurnId, sync: () => scheduleActiveThreadSync(0),
-  recover(text) {
+  recover({text,images}) {
+    composerImages.push(...images);
     const input = $('#prompt');
     input.value = [input.value, text].filter(Boolean).join('\n\n');
     drafts.save();
-    resizePrompt();
+    refreshAttachments();
   },
 });
 function openNewDraft() {
@@ -1288,14 +1385,14 @@ function openNewDraft() {
 
 function beginComposerDraft() {
   composerDraftId++;
-  activeUploadController?.abort();
+  activeAttachmentController?.abort();
 }
-function syncAttachmentUploadControls() {
-  const uploading = pendingAttachmentUploads > 0;
+function syncAttachmentControls() {
+  const uploading = pendingAttachments > 0;
   attachmentButton.disabled = uploading;
   if(uploading){if(attachmentButton.getAttribute('aria-busy')!=='true')beginPending(attachmentButton)}else endPending(attachmentButton);
-  attachmentButton.setAttribute('aria-label',t(uploading?'Uploading attachments…':'Attach files'));
-  const stopAvailable = Boolean(activeTurnId()) && !$('#prompt').value.trim();
+  attachmentButton.setAttribute('aria-label',t(pendingImages?'Reading images…':uploading?'Uploading attachments…':'Attach files'));
+  const stopAvailable = !pendingImages && Boolean(activeTurnId()) && !hasComposerInput();
   $('#sendButton').disabled = uploading && !stopAvailable;
 }
 
@@ -1303,7 +1400,7 @@ attachmentButton.onclick = () => attachmentInput.click();
 attachmentInput.onchange = () => {
   const files = [...attachmentInput.files];
   attachmentInput.value = '';
-  queueAttachmentUploads(files);
+  queueAttachments(files);
 };
 $('#prompt').addEventListener('paste', event => {
   const clipboard = event.clipboardData;
@@ -1314,34 +1411,45 @@ $('#prompt').addEventListener('paste', event => {
     .filter(item => item.kind === 'file' && item.type.startsWith('image/'))
     .map(item => item.getAsFile()).filter(isImage);
   if (!files.length) return;
-  if (!clipboard.getData('text/plain')) event.preventDefault();
-  queueAttachmentUploads(files.map(file => {
-    if (file.name) return file;
-    const extension = file.type.split('/')[1].split('+')[0].replace(/[^a-z0-9]/gi, '');
-    return new File([file], `clipboard-image.${extension || 'png'}`, { type: file.type });
-  }));
+  event.preventDefault();
+  queueAttachments(files);
 });
-function queueAttachmentUploads(files) {
+function queueAttachments(files) {
   if (!files.length) return;
   const draftId = composerDraftId;
   const draftIsCurrent = () => composerDraftId === draftId;
-  pendingAttachmentUploads++;
-  syncAttachmentUploadControls();
-  attachmentUploadQueue = attachmentUploadQueue.then(async () => {
+  const hasImages = files.some(isImageFile);
+  if (hasImages) pendingImages++;
+  pendingAttachments++;
+  syncAttachmentControls();
+  attachmentQueue = attachmentQueue.then(async () => {
     const controller = new AbortController();
-    activeUploadController = controller;
-    try { await uploadAttachmentFiles(files, draftIsCurrent, controller.signal); }
-    finally { if (activeUploadController === controller) activeUploadController = null; }
+    activeAttachmentController = controller;
+    try { await prepareAttachments(files, draftIsCurrent, controller.signal); }
+    finally { if (activeAttachmentController === controller) activeAttachmentController = null; }
   }).finally(() => {
-    pendingAttachmentUploads--;
-    syncAttachmentUploadControls();
+    if (hasImages) pendingImages--;
+    pendingAttachments--;
+    syncAttachmentControls();
   });
 }
-async function uploadAttachmentFiles(files, draftIsCurrent, signal) {
+async function prepareAttachments(files, draftIsCurrent, signal) {
   const prompt = $('#prompt');
   for (const file of files) {
     if (!draftIsCurrent()) break;
     try {
+      if (isImageFile(file)) {
+        const limit = t('Images must total 25 MB or less');
+        if (file.size > maxImageBytes) throw new Error(limit);
+        const part = await readImage(file,signal).catch(()=>{throw new Error(t('Image unavailable'))});
+        if (!draftIsCurrent()) break;
+        const encodedSize = composerImages.reduce((n,img)=>n + (img.url?.length || 0),part.url.length);
+        if (encodedSize > Math.ceil(maxImageBytes / 3) * 4 + 1024) throw new Error(limit);
+        composerImages.push(part);
+        drafts.save();
+        refreshAttachments();
+        continue;
+      }
       const response = await fetch(`/api/files/upload?name=${encodeURIComponent(file.name)}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/octet-stream' },
@@ -1358,7 +1466,7 @@ async function uploadAttachmentFiles(files, draftIsCurrent, signal) {
       if (!draftIsCurrent()) break;
       prompt.value += `${prompt.value ? '\n' : ''}Attached file: ${JSON.stringify(result.path)}`;
       drafts.save();
-      resizePrompt();
+      refreshAttachments();
     } catch (error) {
       if (error?.name === 'AbortError' || !draftIsCurrent()) break;
       toast(`${file.name}: ${error.message}`);
@@ -1373,8 +1481,9 @@ async function submitPrompt(event) {
   const input = $('#prompt'), text = input.value.trim(), turnId = activeTurnId();
   const originThreadId = state.active?.id, draftId = composerDraftId;
   const originChanged = () => draftId !== composerDraftId || (originThreadId && state.active?.id !== originThreadId);
-  if (pendingAttachmentUploads && !(turnId && !text)) return;
-  if (turnId && !text && originThreadId) {
+  const empty = !hasComposerInput();
+  if (pendingImages || (pendingAttachments && !(turnId && empty))) return;
+  if (turnId && empty && originThreadId) {
     try { await rpc('turn/interrupt', {threadId:originThreadId, turnId}); }
     catch (error) {
       if (originChanged()) return;
@@ -1385,17 +1494,19 @@ async function submitPrompt(event) {
     }
     return;
   }
-  if (!text) return;
+  if (empty) return;
   readingHistory = false;
   if (!state.active) resetActiveThreadSync();
   const draft = drafts.submitting(), mentions = state.composerMentions;
+  const parts = composerImages.splice(0);
+  if (text) parts.push({type:'text', text});
   input.value = '';
   state.composerMentions = [];
   renderContextTray();
-  resizePrompt();
+  refreshAttachments();
+  const clientUserMessageId = crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join('-');
   let optimisticId;
   try {
-    const parts = [{type:'text', text}];
     if (!state.active) {
       const startingProjectless = state.projectless, cwd = $('#projectPath').textContent.replace(/^~/, state.config.home);
       const res = await rpc('thread/start', {cwd, model:state.selectedModel, ...permissionThreadPolicy(), sessionStartSource:'startup'});
@@ -1413,7 +1524,6 @@ async function submitPrompt(event) {
     }
     if (originThreadId && (turnId || activeTurnId() || state.active.status?.type === 'active')) {
       // The app server also drains the queue if the turn finishes during this request.
-      const clientUserMessageId = crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join('-');
       const params = {threadId:originThreadId, clientUserMessageId, input:parts};
       try { await rpc('thread/queue/add', params); }
       catch (error) {
@@ -1429,9 +1539,9 @@ async function submitPrompt(event) {
       }
       return;
     }
-    optimisticId = 'local-' + Date.now();
+    optimisticId = 'local-' + clientUserMessageId;
     upsertItem({id:optimisticId, type:'userMessage', content:parts}, 'optimistic');
-    await rpc('turn/start', {threadId:state.active.id, input:parts, model:state.selectedModel,
+    await rpc('turn/start', {threadId:state.active.id, clientUserMessageId, input:parts, model:state.selectedModel,
       effort:$('#effortSelect').value, cwd:state.active.cwd, ...permissionTurnPolicy(state.active.cwd)});
     draft.accepted();
   } catch (error) {
@@ -1469,7 +1579,7 @@ function resetActiveThreadSync(){finishConversationRead();activeThreadSyncGenera
 function scheduleActiveThreadSync(delay=ACTIVE_THREAD_SYNC_IDLE_MS){clearTimeout(activeThreadSyncTimer);if(!state.active)return;activeThreadSyncTimer=setTimeout(syncActiveThread,document.visibilityState==='hidden'?Math.max(delay,6000):delay)}
 async function latestThreadTurn(threadId){try{const live=await rpc('host/thread/live',{threadId});if(live?.active&&live.turn)return live.turn}catch{}try{const result=await rpc('thread/turns/list',{threadId,limit:1,sortDirection:'desc',itemsView:'full'});return result.data?.[0]||null}catch{const result=await rpc('thread/read',{threadId,includeTurns:true});return result.thread?.turns?.at(-1)||null}}
 function activeTurnId(){return $('#sendButton')?.dataset.turnId||''}
-function syncComposerSubmitState(){const button=$('#sendButton');if(!button)return;const mode=activeTurnId()?($('#prompt').value.trim()?'queue':'stop'):'send',label=mode==='stop'?'Stop':mode==='queue'?'Queue message':'Send message';button.dataset.submitMode=mode;button.classList.toggle('stop',mode==='stop');button.classList.toggle('queue',mode==='queue');button.innerHTML=codexIcon(mode==='stop'?'square':'arrowUp');button.title=t(label);button.setAttribute('aria-label',t(label));syncAttachmentUploadControls()}
+function syncComposerSubmitState(){const button=$('#sendButton');if(!button)return;const mode=activeTurnId()?(hasComposerInput()?'queue':'stop'):'send',label=mode==='stop'?'Stop':mode==='queue'?'Queue message':'Send message';button.dataset.submitMode=mode;button.classList.toggle('stop',mode==='stop');button.classList.toggle('queue',mode==='queue');button.innerHTML=codexIcon(mode==='stop'?'square':'arrowUp');button.title=t(label);button.setAttribute('aria-label',t(label));syncAttachmentControls()}
 function syncTurnWorkingIndicator(){
   const root=$('#conversation'),current=root.querySelector('.turn-working');
   const turnId=state.connected?activeTurnId():'';
@@ -1498,7 +1608,27 @@ function scrollBottom(){
     if(!readingHistory)root.scrollTop=root.scrollHeight;
   });
 }
-function scrollOpenedThreadToBottom(){const root=$('#conversation'),generation=activeThreadSyncGeneration,apply=()=>{if(generation===activeThreadSyncGeneration)root.scrollTop=root.scrollHeight};requestAnimationFrame(()=>{apply();requestAnimationFrame(apply)})}
+let openingObserver;
+function stopOpeningFollow() {
+  openingObserver?.disconnect();
+  openingObserver = null;
+}
+function scrollOpenedThreadToBottom() {
+  stopOpeningFollow();
+  const root = $('#conversation');
+  readingHistory = false;
+  // Images, fonts, the queue and native drafts can all settle after first paint.
+  const follow = () => {
+    if (readingHistory || root.scrollTop < historyScrollTop - 1) return stopOpeningFollow();
+    root.scrollTop = root.scrollHeight;
+    historyScrollTop = root.scrollTop;
+  };
+  historyScrollTop = 0;
+  follow();
+  openingObserver = new ResizeObserver(follow);
+  openingObserver.observe(root);
+  for (const item of root.children) openingObserver.observe(item);
+}
 function formatAge(ts){const s=Math.max(0,Date.now()/1000-ts);if(s<60)return'now';if(s<3600)return Math.floor(s/60)+'m';if(s<86400)return Math.floor(s/3600)+'h';return new Date(ts*1000).toLocaleDateString(undefined,{month:'short',day:'numeric'})}
 function escapeHtml(v=''){return String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function toast(text,duration=2200){const e=$('#toast');e.textContent=text;e.classList.add('show');clearTimeout(toast.t);toast.t=setTimeout(()=>e.classList.remove('show'),duration)}
@@ -1751,16 +1881,37 @@ function refreshLocalizedRuntime(){
 }
 i18n.subscribe(refreshLocalizedRuntime);
 i18n.subscribe(renderAccountUsage);
+// A resumed WKWebView can keep stale tiles for nested scrolling elements.
+// Recompose the existing conversation for one paint without moving it or
+// replacing DOM nodes, which would also lose selection and history anchors.
+let foregroundFrame;
+function resumeConversation() {
+  if (document.hidden || !state.active || foregroundFrame) return;
+  if (state.connected) scheduleActiveThreadSync(0);
+  if (!window.webkit?.messageHandlers?.mobile) return;
+  const root = $('#conversation');
+  foregroundFrame = requestAnimationFrame(()=>{
+    root.classList.add('repainting');
+    foregroundFrame = requestAnimationFrame(()=>{
+      root.classList.remove('repainting');
+      foregroundFrame = null;
+    });
+  });
+}
 document.addEventListener('visibilitychange',()=>{
-  if(document.visibilityState==='visible')scheduleAccountUsageRefresh();
+  if(document.visibilityState==='visible'){
+    scheduleAccountUsageRefresh();
+    resumeConversation();
+  }
 });
+window.addEventListener('pageshow',event=>{if(event.persisted)resumeConversation()});
 refreshLocalizedRuntime();
 $('#toggleSidePanel').onclick=()=>setSidePanelOpen($('#sidePanel').hidden);$('#toggleBottomPanel').onclick=()=>setBottomPanelOpen($('#bottomPanel').hidden);$('#closeBottomPanel').onclick=()=>setBottomPanelOpen(false);$('#closeSidePanel').onclick=()=>setSidePanelOpen(false);$('#closeSummaryPanel').onclick=()=>setSummaryPanelOpen(false);document.addEventListener('click',event=>{
   const target=event.target instanceof Element?event.target:null;
   const image=target?.closest('[data-image-src]');
   if(image){
     event.preventDefault();
-    openImageViewer(image.dataset.imageSrc,image.dataset.imageTitle||image.querySelector('img')?.alt||'Image',image.dataset.imagePath||'');
+    openImageViewer(image.dataset.imageSrc||image.querySelector('img')?.src,image.dataset.imageTitle||image.querySelector('img')?.alt||'Image',image.dataset.imagePath||'');
     return;
   }
   const citation=target?.closest('a[data-file-reference]');

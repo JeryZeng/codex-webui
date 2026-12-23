@@ -1,3 +1,5 @@
+import { imageButton, userInputParts } from './user-attachments.js';
+
 export function messageQueue(container, {rpc, t, toast, current, turn, sync, recover}) {
   let generation = 0;
   const pending = new Set();
@@ -16,7 +18,13 @@ export function messageQueue(container, {rpc, t, toast, current, turn, sync, rec
       container.replaceChildren(...data.map(item => {
         const row = document.createElement('div');
         const label = document.createElement('span');
-        label.textContent = item.input.map(part=>part.text || part.path || part.type).join(' ');
+        const content = userInputParts(item.input);
+        const count = content.images.length;
+        if (count) row.append(imageButton(content.images[0], t('Image')));
+        const countLabel = count === 1 ? t('Image') : t('{count} images', {count});
+        label.textContent = count
+          ? (content.text && count === 1 ? content.text : [countLabel,content.text].filter(Boolean).join(' · '))
+          : content.text || item.input.map(part=>part.path || part.type).join(' ');
         label.title = label.textContent;
         label.dataset.i18nIgnore = '';
         const button = document.createElement('button');
@@ -34,7 +42,7 @@ export function messageQueue(container, {rpc, t, toast, current, turn, sync, rec
             else await rpc('thread/queue/start', params);
             if (current() === threadId) sync();
           } catch (error) {
-            if (error.code === 'queue_recovery_failed' && current() === threadId) recover(label.textContent);
+            if (error.code === 'queue_recovery_failed' && current() === threadId) recover(content);
             toast(t(error.message), 5200);
           } finally {
             pending.delete(item.id);

@@ -31,7 +31,7 @@ try{
       if(url.pathname==='/api/files/upload'&&window.__composerUploadHold){
         window.__composerUploadStarted=(window.__composerUploadStarted||0)+1;
         return await new Promise((resolve,reject)=>{
-          window.__composerResolveUpload=()=>resolve(new Response(JSON.stringify({path:'/tmp/codex-webui-upload/shot.png'}),{status:200,headers:{'content-type':'application/json'}}));
+          window.__composerResolveUpload=()=>resolve(new Response(JSON.stringify({path:'/tmp/codex-webui-upload/notes.txt'}),{status:200,headers:{'content-type':'application/json'}}));
           options.signal?.addEventListener('abort',()=>reject(new DOMException('The user aborted a request.','AbortError')),{once:true});
         });
       }
@@ -139,9 +139,41 @@ try{
   assert.deepEqual(crossThread,['origin-thread']);
   assert.equal(await page.inputValue('#prompt'),'');
   await page.evaluate(()=>{const api=globalThis.__codexWebuiDebug;window.__composerConflictMode=false;api.state.active={id:'upload-thread',name:'Upload thread',cwd:api.state.config.defaultCwd,turns:[],canAcceptDirectInput:true};api.syncTurnSnapshot({id:'upload-turn',status:'inProgress',itemsView:'full',items:[]});window.__composerUploadHold=true;window.__composerUploadStarted=0;window.__composerUploadCallStart=window.__composerRpcCalls.length;document.querySelector('#toast')?.classList.remove('show')});
-  const pasteImage=()=>page.evaluate(()=>{const dt=new DataTransfer();dt.items.add(new File([new Uint8Array([137,80,78,71])],'shot.png',{type:'image/png'}));document.querySelector('#prompt').dispatchEvent(new ClipboardEvent('paste',{clipboardData:dt,bubbles:true,cancelable:true}))});
-  await page.locator('#prompt').fill('');
-  await pasteImage();
+  await page.evaluate(()=>{window.__composerStaleMode=false});
+  await page.setViewportSize({width:390,height:770});
+  const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const chooseImage=()=>page.setInputFiles('#composerFileInput',{name:'shot.png',mimeType:'image/png',buffer:Buffer.from(png,'base64')});
+  const photo={type:'image',url:'data:image/png;base64,'+png};
+  await page.fill('#prompt','');
+  await chooseImage();
+  await page.waitForFunction(()=>document.querySelector('#composerImages img')?.naturalWidth);
+  assert.equal(await page.inputValue('#prompt'),'');
+  assert.equal(await page.getAttribute('#sendButton','data-submit-mode'),'queue');
+  assert.equal(await page.evaluate(()=>window.__composerUploadStarted),0);
+  assert.equal(await page.evaluate(()=>window.__composerRpcCalls.slice(window.__composerUploadCallStart).some(c=>JSON.stringify(c).includes('data:image'))),false);
+  await page.click('#sendButton');
+  await page.waitForFunction(()=>document.querySelector('#messageQueue img')?.naturalWidth);
+  assert.deepEqual(await page.evaluate(()=>window.__queue.at(-1).input),[photo]);
+  assert.equal(await page.locator('#composerImages img').count(),0);
+  await page.click('#messageQueue button:not(.message-image-button)');
+  await page.waitForFunction(()=>document.querySelector('#messageQueue').hidden);
+  await page.evaluate(()=>globalThis.__codexWebuiDebug.syncTurnSnapshot({id:'upload-turn',status:'completed',items:[]}));
+  await chooseImage();
+  await page.fill('#prompt','Describe this');
+  await page.click('#sendButton');
+  await page.waitForFunction(()=>document.querySelector('.user-images img')?.naturalWidth);
+  const content=[photo,{type:'text',text:'Describe this'}];
+  assert.deepEqual(await page.evaluate(()=>window.__composerRpcCalls.findLast(call=>call.method==='turn/start').params.input),content);
+  await page.evaluate(content=>{
+    const api=globalThis.__codexWebuiDebug;
+    api.notify('item/completed',{threadId:'upload-thread',turnId:'photo-turn',item:{type:'userMessage',id:'photo-message',content}});
+    api.syncTurnSnapshot({id:'upload-turn',status:'inProgress',itemsView:'full',items:[]});
+  },content);
+  assert.equal(await page.locator('.user-images img').count(),1);
+  assert.equal(await page.locator('.user-message:has(img)').textContent(),'Describe this');
+  assert.equal(await page.evaluate(()=>window.__composerUploadStarted),0);
+  const chooseText=()=>page.setInputFiles('#composerFileInput',{name:'notes.txt',mimeType:'text/plain',buffer:Buffer.from('notes')});
+  await chooseText();
   await page.waitForFunction(()=>window.__composerUploadStarted===1);
   const uploadStop=await page.evaluate(()=>({mode:document.querySelector('#sendButton')?.dataset.submitMode,sendDisabled:document.querySelector('#sendButton')?.disabled,attachDisabled:document.querySelector('[data-composer-control="add"]')?.disabled}));
   await page.locator('#prompt').fill('Steer after upload.');
@@ -154,14 +186,14 @@ try{
   await page.waitForFunction(()=>document.querySelector('#prompt')?.value.includes('Attached file:'));
   const uploadDone=await page.evaluate(()=>({prompt:document.querySelector('#prompt')?.value,sendDisabled:document.querySelector('#sendButton')?.disabled,attachDisabled:document.querySelector('[data-composer-control="add"]')?.disabled}));
   await page.locator('#prompt').fill('');
-  await pasteImage();
+  await chooseText();
   await page.waitForFunction(()=>window.__composerUploadStarted===2);
   await page.evaluate(()=>globalThis.__codexWebuiDebug.startNewTask());
   await page.waitForFunction(()=>document.querySelector('[data-composer-control="add"]')?.disabled===false);
   const uploadAborted=await page.evaluate(()=>({prompt:document.querySelector('#prompt')?.value,mode:document.querySelector('#sendButton')?.dataset.submitMode,sendDisabled:document.querySelector('#sendButton')?.disabled}));
   const result={stop,steer,afterSteer,interrupt,send,conflict,staleSteer,staleStop,crossThread,uploadStop,uploadSteer,uploadInterrupt,uploadDone,uploadAborted,errors};
   console.log(JSON.stringify(result,null,2));
-  if(errors.length||stop.mode!=='stop'||stop.title!=='Stop'||stop.turnId!=='composer-turn'||!stop.stopped||!stop.square||steer.mode!=='queue'||steer.title!=='Queue message'||steer.stopped||!steer.arrow||afterSteer.input!==''||afterSteer.mode!=='stop'||afterSteer.call?.params?.threadId!=='composer-thread'||afterSteer.call?.params?.input?.[0]?.text!=='Change direction while this task is running.'||interrupt.mode!=='stop'||interrupt.call?.params?.threadId!=='composer-thread'||interrupt.call?.params?.turnId!=='composer-turn'||send.mode!=='send'||send.title!=='Send message'||send.stopped||!send.arrow||conflict.input!=='Keep this message when the CLI owns the task.'||conflict.toast!=='This task is currently running in another Codex app or CLI. Close it there, then try again.'||conflict.activeId!=='external-thread'||JSON.stringify(conflict.calls)!==JSON.stringify(['thread/resume'])||conflict.mode!=='queue'||staleStop.mode!=='send'||staleStop.turnId!==''||staleStop.interruptTurnId!=='stale-stop-turn'||uploadStop.mode!=='stop'||uploadStop.sendDisabled!==false||uploadStop.attachDisabled!==true||uploadSteer.mode!=='queue'||uploadSteer.sendDisabled!==true||uploadInterrupt.turnId!=='upload-turn'||!uploadDone.prompt?.includes('Attached file: "/tmp/codex-webui-upload/shot.png"')||uploadDone.sendDisabled!==false||uploadDone.attachDisabled!==false||uploadAborted.prompt!==''||uploadAborted.mode!=='send'||uploadAborted.sendDisabled!==false)process.exitCode=1;
+  if(errors.length||stop.mode!=='stop'||stop.title!=='Stop'||stop.turnId!=='composer-turn'||!stop.stopped||!stop.square||steer.mode!=='queue'||steer.title!=='Queue message'||steer.stopped||!steer.arrow||afterSteer.input!==''||afterSteer.mode!=='stop'||afterSteer.call?.params?.threadId!=='composer-thread'||afterSteer.call?.params?.input?.[0]?.text!=='Change direction while this task is running.'||interrupt.mode!=='stop'||interrupt.call?.params?.threadId!=='composer-thread'||interrupt.call?.params?.turnId!=='composer-turn'||send.mode!=='send'||send.title!=='Send message'||send.stopped||!send.arrow||conflict.input!=='Keep this message when the CLI owns the task.'||conflict.toast!=='This task is currently running in another Codex app or CLI. Close it there, then try again.'||conflict.activeId!=='external-thread'||JSON.stringify(conflict.calls)!==JSON.stringify(['thread/resume'])||conflict.mode!=='queue'||staleStop.mode!=='send'||staleStop.turnId!==''||staleStop.interruptTurnId!=='stale-stop-turn'||uploadStop.mode!=='stop'||uploadStop.sendDisabled!==false||uploadStop.attachDisabled!==true||uploadSteer.mode!=='queue'||uploadSteer.sendDisabled!==true||uploadInterrupt.turnId!=='upload-turn'||!uploadDone.prompt?.includes('Attached file: "/tmp/codex-webui-upload/notes.txt"')||uploadDone.sendDisabled!==false||uploadDone.attachDisabled!==false||uploadAborted.prompt!==''||uploadAborted.mode!=='send'||uploadAborted.sendDisabled!==false)process.exitCode=1;
 }finally{
   await browser?.close();
   server.kill();

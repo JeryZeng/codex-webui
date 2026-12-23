@@ -353,11 +353,12 @@ async function handleClient(client: WebSocket, message: any) {
 
 function readJsonBody(req: IncomingMessage, maxBytes = 256_000) {
   return new Promise<any>((resolvePromise, reject) => {
-    let body = "", tooLarge = false;
+    let body = "", bytes = 0, tooLarge = false;
     req.setEncoding("utf8");
     req.on("data", chunk => {
       if (tooLarge) return;
-      if (Buffer.byteLength(body) + Buffer.byteLength(chunk) > maxBytes) { tooLarge = true; return; }
+      bytes += Buffer.byteLength(chunk);
+      if (bytes > maxBytes) { tooLarge = true; return; }
       body += chunk;
     });
     req.on("error", reject);
@@ -619,7 +620,8 @@ const server = createServer(async (req, res) => {
       return;
     }
     try {
-      const payload = await readJsonBody(req);
+      // A 25 MiB image selection grows by a third when encoded for Codex.
+      const payload = await readJsonBody(req, url.pathname === "/api/rpc" ? 35 * 1024 * 1024 : undefined);
       const message = url.pathname === "/api/rpc"
         ? { type: "rpc", id: payload.id, method: payload.method, params: payload.params || {} }
         : { type: payload.error ? "codex/error" : "codex/response", requestId: payload.requestId, requestKey: payload.requestKey, result: payload.result, error: payload.error };
