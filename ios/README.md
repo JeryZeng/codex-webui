@@ -34,7 +34,7 @@ xcodebuild -project ios/CodexMobile.xcodeproj -scheme CodexMobile \
 
 当前 iOS 发布使用 Xcode Cloud 的 Archive 操作，选择 Xcode 27.1 或更新版本，最低部署版本继续为 iOS 17。Web 端共享代码在 `main`，iOS 源码在 `ios/sdk27-duo`。App 在文档启动阶段向受信任的 WebUI 注入 `codexMobileAdaptive`。WebView 宽度达到 680 CSS 像素时常驻会话列表，收窄后恢复抽屉。切换尺寸时不重建 WebView，不清空草稿。配置区域宽度不足 360 点或使用超大字号时，字段名和输入框上下排列。
 
-0.1.5 在 SDK 27 构建中使用系统 `UITabBarController` 的 `.tabSidebar` 模式和 `sidebar.preferredPlacement = .sidebar`。内屏优先在侧边显示 Codex 和配置，外屏和横向内屏由系统将带图标的标签纵向排列在侧边，参见 [Duo 系统栏说明](https://developer.apple.com/documentation/technologyoverviews/adjusting-bar-behavior-on-iphone-duo)。WebUI 使用剩余视口宽度决定是否同时展示会话列表。切换窗口尺寸时保留两个页面和原有导航栈。进入前台后保持常亮，离开前台时恢复系统自动锁屏。当前会话可以隐藏通知横幅并单独保留完成提示音。
+0.1.6 使用系统 `UITabBarController` 的 `.tabBar` 模式，保留 Codex 和配置的系统图标。在 Duo 外屏和横向内屏，UIKit 将标签放到与状态栏同侧的纵向控制区。其他姿态遵循系统布局。原生层不再强制展开额外的应用侧栏，参见 [Duo 系统栏说明](https://developer.apple.com/documentation/technologyoverviews/adjusting-bar-behavior-on-iphone-duo)。WebUI 使用剩余视口宽度决定是否同时展示会话列表。切换窗口尺寸时保留两个页面和原有导航栈。进入前台后保持常亮，离开前台时恢复系统自动锁屏。当前会话可以隐藏通知横幅并单独保留完成提示音。
 
 Xcode Cloud 监听 iOS 分支，Web 端提交不需要更新原生包。真机验收仍需确认内屏铺满、连续折叠与展开、键盘遮挡、侧边系统栏、导航和图片缩放。运行中的任务和输入草稿应保留。公开 CI 不接收签名材料、设备清单或 APNs 服务端私钥。
 

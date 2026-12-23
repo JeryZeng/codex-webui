@@ -147,7 +147,15 @@ final class Browser: UIViewController, WKUIDelegate, WKNavigationDelegate {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .systemBackground
+        // Extend the WebUI background under system controls while keeping
+        // interactive content inside the current safe area and above the keyboard.
+        if home {
+            view.backgroundColor = UIColor { traits in
+                traits.userInterfaceStyle == .dark ? UIColor(white: 24.0 / 255.0, alpha: 1) : .white
+            }
+        } else {
+            view.backgroundColor = .systemBackground
+        }
         web.uiDelegate = self
         web.navigationDelegate = self
         web.scrollView.contentInsetAdjustmentBehavior = .never

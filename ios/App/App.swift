@@ -87,14 +87,12 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         })
         settings.tabBarItem = UITabBarItem(title: "配置", image: UIImage(systemName: "gearshape"), tag: 1)
         codex.tabBarItem = UITabBarItem(title: "Codex", image: UIImage(systemName: "terminal"), tag: 0)
-        tabController.setViewControllers([codex, settings], animated: false)
-        #if compiler(>=6.4)
-        if #available(iOS 27.0, *) {
-            // Keep system icons so UIKit can stack both tabs along the outer display edge.
-            tabController.mode = .tabSidebar
-            tabController.sidebar.preferredPlacement = .sidebar
+        // Keep native tabs. On Duo, UIKit moves their symbols to the system
+        // edge in vertical-bar poses. The WebUI owns the conversation sidebar.
+        if #available(iOS 18.0, *) {
+            tabController.mode = .tabBar
         }
-        #endif
+        tabController.setViewControllers([codex, settings], animated: false)
         tabs = tabController
         window?.rootViewController = tabController
     }
