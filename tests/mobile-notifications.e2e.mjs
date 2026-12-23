@@ -164,10 +164,17 @@ try {
   assert.equal(await second.locator('.question-card textarea:visible').count(),1);
   await second.locator('.question-card button').click();
   assert.equal(await second.locator('.question-card').count(),1);
+  await first.fill('#prompt','Unsent draft\n> quoted');
+  await first.evaluate(()=>window.__codexWebuiDebug.startNewTask());
+  assert.equal(await first.inputValue('#prompt'),'');
+  await first.fill('#prompt','Unrelated draft');
+  await first.evaluate(()=>window.__codexWebuiDebug.openThread('mobile'));
+  assert.equal(await first.inputValue('#prompt'),'Unsent draft\n> quoted');
   await first.reload();
   await first.waitForFunction(()=>window.ready);
   await first.locator('.question-card').waitFor();
   assert.equal(await first.locator('.question-card').count(),1);
+  assert.equal(await first.inputValue('#prompt'),'Unsent draft\n> quoted');
   const form=first.locator('.question-card');
   await form.locator('input[type=radio]').last().check();
   await form.locator('textarea').nth(0).fill('Green');

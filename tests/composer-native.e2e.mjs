@@ -68,13 +68,19 @@ const modelSubmenu=await page.evaluate(()=>({
   rows:[...document.querySelectorAll('#modelMenu .model-option')].map(node=>node.textContent.replace(/\s+/g,' ').trim()),
   back:Boolean(document.querySelector('#modelMenuBack')),
 }));
-await page.click('#modelMenu .model-option[data-model="gpt-5.6-luna"]');
+// Pick by supported efforts so retiring an individual model does not break the test.
+const modelsByEffort=await page.evaluate(()=>{
+  const models=globalThis.__codexWebuiDebug.state.models;
+  const supports=(model,effort)=>model.supportedReasoningEfforts?.some(e=>e.reasoningEffort===effort);
+  return [models.find(m=>supports(m,'max')&&!supports(m,'ultra')),models.find(m=>supports(m,'ultra'))].map(m=>m.model);
+});
+await page.click(`#modelMenu .model-option[data-model="${modelsByEffort[0]}"]`);
 await page.click('#modelButton');
-const lunaEfforts=await page.locator('#modelMenu .model-effort-row').allTextContents();
+const maxEfforts=await page.locator('#modelMenu .model-effort-row').allTextContents();
 await page.click('#modelSubmenuButton');
-await page.click('#modelMenu .model-option[data-model="gpt-5.6-sol"]');
+await page.click(`#modelMenu .model-option[data-model="${modelsByEffort[1]}"]`);
 await page.click('#modelButton');
-const solEfforts=await page.locator('#modelMenu .model-effort-row').allTextContents();
+const ultraEfforts=await page.locator('#modelMenu .model-effort-row').allTextContents();
 await page.keyboard.press('Escape');
 await page.screenshot({path:artifact('composer-native.png'),fullPage:false});
 await page.setViewportSize({width:390,height:844});
@@ -88,7 +94,7 @@ const mobileModel=await page.evaluate(()=>{
     horizontalOverflow:document.documentElement.scrollWidth>innerWidth,
   };
 });
-console.log(JSON.stringify({home,contextUsage,modelFilter,modelMain,effortSelection,modelSubmenu,lunaEfforts,solEfforts,mobileModel,errors},null,2));
+console.log(JSON.stringify({home,contextUsage,modelFilter,modelMain,effortSelection,modelSubmenu,maxEfforts,ultraEfforts,mobileModel,errors},null,2));
 await browser.close();
 
 const expected=['add','project','approval','model','dictation','send'];
@@ -119,11 +125,11 @@ if(errors.length
   ||modelSubmenu.rows.length<1
   ||!modelSubmenu.back
   ||modelMain.effortRows.includes('Light')
-  ||lunaEfforts.includes('Light')
-  ||solEfforts.includes('Light')
-  ||lunaEfforts.includes('Ultra')
-  ||!lunaEfforts.includes('Max')
-  ||!solEfforts.includes('Ultra')
+  ||maxEfforts.includes('Light')
+  ||ultraEfforts.includes('Light')
+  ||maxEfforts.includes('Ultra')
+  ||!maxEfforts.includes('Max')
+  ||!ultraEfforts.includes('Ultra')
   ||!mobileModel.label
   ||mobileModel.labelDisplay==='none'
   ||mobileModel.labelWidth<1

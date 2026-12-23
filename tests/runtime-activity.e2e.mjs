@@ -47,6 +47,20 @@ await page.evaluate(()=>{
   sync([opening,after,steer,before,final]);
   if(stream.firstElementChild!==original||stream.lastElementChild.textContent.trim()!=='Before')
     throw new Error('An updated snapshot should also reorder existing messages');
+  const read=(id,file)=>({id,type:'commandExecution',command:'cat '+file,status:'completed'});
+  const reads=[read('ra','a.js'),read('rb','b.js'),read('rc','a.js'),read('rd','c.js')];
+  const snapshot=items=>api.syncTurnSnapshot({id:'explore',status:'completed',items});
+  snapshot(reads);
+  const explore=document.querySelector('[data-turn-id="explore"] .turn-event-stream');
+  const visibleDetails=()=>[...explore.querySelectorAll('.activity-item:not([hidden]) .activity-detail')].map(x=>x.textContent);
+  if(visibleDetails().join('|')!=='a.js, b.js, c.js'||explore.querySelectorAll('.activity-group').length!==1)
+    throw new Error('Consecutive reads should appear as a single deduplicated line');
+  snapshot([reads[0],reads[1],{...before,id:'separate'},reads[2],reads[3]]);
+  if(visibleDetails().join('|')!=='a.js, b.js|a.js, c.js'||explore.querySelectorAll('.activity-group').length!==2)
+    throw new Error('A late commentary should split the compact list');
+  snapshot([reads[0],reads[1],{...before,id:'separate'},reads[2],{...reads[3],status:'failed',exitCode:1}]);
+  if(!explore.querySelector('[data-item-id="rd"].error:not([hidden])')||!explore.lastElementChild.querySelector('.activity-summary-copy').textContent.includes('1 failed'))
+    throw new Error('Failed commands must stay identifiable in a collapsed group');
   const cmd=id=>({id,type:'commandExecution',command:id,status:'completed',aggregatedOutput:id,exitCode:0});
   const commands=items=>api.syncTurnSnapshot({id:'commands',status:'completed',items:items.map(cmd)});
   commands(['second','first']);

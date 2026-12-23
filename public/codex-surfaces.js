@@ -230,7 +230,21 @@ export function summarizeActivity(item) {
   }
   if (item.type === "commandExecution") {
     const command = item.command || (item.commandActions || []).map((action) => action?.command).filter(Boolean).join("\n");
-    const exploration = explorationCommand(command);
+    const actions = item.commandActions || [];
+    // The app server can identify reads inside a shell wrapper (including sed ranges).
+    // Keep mixed and unknown commands visible as ordinary shell commands.
+    let exploration = explorationCommand(command);
+    if (actions.length && actions.every(a => a.type === "read" && (a.path || a.name))) {
+      const detail = [...new Set(actions.map(a => a.path || a.name))].join(", ");
+      exploration = {category:"read", detail, activeLabel:"Reading", completedLabel:"Read", animation:"local-context"};
+    } else if (actions.length === 1 && actions[0].type === "search") {
+      const {query, path} = actions[0];
+      exploration = {category:"search", detail:[query, path].filter(Boolean).join(" · ") || command,
+        activeLabel:"Searching", completedLabel:"Searched", animation:"searching"};
+    } else if (actions.length === 1 && actions[0].type === "listFiles") {
+      exploration = {category:"list", detail:actions[0].path || "files",
+        activeLabel:"Listing", completedLabel:"Listed", animation:"local-context"};
+    }
     if (exploration && !failed) return {
       label: active ? exploration.activeLabel : exploration.completedLabel,
       detail: exploration.detail,

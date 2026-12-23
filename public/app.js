@@ -1,3 +1,6 @@
+import { completionSound } from './completion-sound.js';
+import { composerDrafts } from './composer-drafts.js';
+import { messageQueue } from './message-queue.js';
 import { questionForm, asyncQuestions, parseQuestionReply, renderQuestionReply, formatQuestionReply } from "./question-form.js";
 import { attachPromptHighlight } from "./prompt-highlight.js";
 import { DEFAULT_TURN_PAGE_SIZE, applyComposerSuggestion, createLatestRequestGate, filterAppModels, getComposerAutocomplete, resolveComposerPlaceholder, selectModelState } from './ui-core.js';
@@ -126,6 +129,7 @@ function setStatus(kind,text){
 }
 async function loadInitial(refreshAccount=false){
   loadAccount(refreshAccount);
+  if(state.active)queue.refresh();
   const remembered=localStorage.getItem(ACTIVE_THREAD_STORAGE_KEY);
   const restore=!state.active&&remembered?openThread(remembered):null;
   const list=$('#threadList'),modelButton=$('#modelButton');
@@ -270,9 +274,34 @@ function renderPermissionMenu(){const list=$('#permissionOptions');if(!list)retu
 function syncPermissionSettings(){const autoRow=$('#settingsAutoReviewRow'),autoToggle=$('#settingsAutoReviewToggle'),fullToggle=$('#settingsFullAccessToggle');if(autoRow)autoRow.hidden=true;if(autoToggle)autoToggle.checked=autoReviewSupported();if(fullToggle)fullToggle.checked=state.permissionVisibility.fullAccess;syncTaskNotifySettings()}
 const TASK_NOTIFY_STORAGE_KEY='codex-webui-task-notify';
 function taskNotifyEnabled(){return localStorage.getItem(TASK_NOTIFY_STORAGE_KEY)!=='false'}
-function syncTaskNotifySettings(){const toggle=$('#settingsTaskNotifyToggle');if(toggle)toggle.checked=taskNotifyEnabled()&&Notification.permission!=='denied'}
-async function setTaskNotifyEnabled(enabled){const on=Boolean(enabled);localStorage.setItem(TASK_NOTIFY_STORAGE_KEY,String(on));if(on&&'Notification'in window&&Notification.permission==='default'){try{await Notification.requestPermission()}catch{}}syncTaskNotifySettings();if(on&&Notification.permission==='denied')toast(t('Browser notifications are blocked'))}
-function maybeNotifyTaskCompleted(p){if(!taskNotifyEnabled())return;if(!('Notification'in window)||Notification.permission!=='granted')return;if(document.hasFocus()&&!document.hidden)return;const thread=state.threads.find(x=>x.id===p.threadId),title=thread?.name||t('Task completed');try{new Notification(t('Task completed'),{body:title,tag:`codex-turn-${p.turn?.id||Date.now()}`,data:{threadId:p.threadId,status:p.turn?.status}})}catch{}}
+const playCompletion = completionSound();
+function syncTaskNotifySettings() {
+  const toggle = $('#settingsTaskNotifyToggle');
+  if (toggle) toggle.checked = taskNotifyEnabled();
+}
+async function setTaskNotifyEnabled(enabled) {
+  localStorage.setItem(TASK_NOTIFY_STORAGE_KEY, String(!!enabled));
+  if (enabled && window.Notification?.permission === 'default') {
+    try { await Notification.requestPermission(); } catch {}
+  }
+  syncTaskNotifySettings();
+  if (enabled && window.Notification?.permission === 'denied') toast(t('Browser notifications are blocked'));
+}
+function maybeNotifyTaskCompleted(p) {
+  if (!taskNotifyEnabled()) return;
+  if (document.hasFocus() && !document.hidden && !window.webkit?.messageHandlers?.mobile) {
+    playCompletion(p.turn);
+    return;
+  }
+  if (window.Notification?.permission !== 'granted') return;
+  const thread = state.threads.find(x => x.id === p.threadId);
+  try {
+    new Notification(t('Task completed'), {
+      body:thread?.name || t('Task completed'), tag:`codex-turn-${p.turn?.id || Date.now()}`,
+      data:{threadId:p.threadId, status:p.turn?.status},
+    });
+  } catch {}
+}
 function requestTaskNotifyPermission(){if(taskNotifyEnabled()&&'Notification'in window&&Notification.permission==='default')Notification.requestPermission().catch(()=>{})}
 function syncPermissionControl(){normalizePermissionMode();const selected=selectedPermission();$('#modeButton .control-label').textContent=t(state.planMode?'Plan mode':selected.label);$('#modeButton').classList.toggle('active',state.planMode||state.permissionMode!=='default');if($('#settingsPermissionValue'))$('#settingsPermissionValue').textContent=t(selected.label);syncPermissionSettings();renderPermissionMenu()}
 function setPermissionMode(mode){if(!permissionModeAvailable(mode))return;const selected=permissionModeDefinition(mode);state.permissionMode=mode;localStorage.setItem('codex-webui-permission-mode',mode);syncPermissionControl();closePermissionMenu();toast(selected.label)}
@@ -302,7 +331,7 @@ function rememberActiveThread(id){mobileState("active",id);if(id)localStorage.se
 function startNewTask(){
   const wasReading=Boolean(state.active||$('#conversation').getAttribute('aria-busy')==='true');
   setMobileSidebarOpen(false);
-  resetActiveThreadSync();beginComposerDraft();setActiveTurnId('');rememberActiveThread(null);state.active=null;state.composerMentions=[];state.turnWindow=null;clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();$('#threadTitle').textContent=t('New task');$('#threadPath').textContent=state.projectless?'':$('#projectPath').textContent;$('#prompt').value='';setPlanMode(false);syncProjectControl();renderContextTray();renderContextUsage();resizePrompt();if(!$('#summaryPanel').hidden)syncSummaryPanel();showEmpty();if(wasReading)revealScene($('#conversation'),'back');renderThreads();renderSideFiles();$('#prompt').focus()
+  resetActiveThreadSync();beginComposerDraft();setActiveTurnId('');rememberActiveThread(null);state.active=null;state.composerMentions=[];state.turnWindow=null;clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();$('#threadTitle').textContent=t('New task');$('#threadPath').textContent=state.projectless?'':$('#projectPath').textContent;openNewDraft();setPlanMode(false);syncProjectControl();renderContextTray();renderContextUsage();resizePrompt();if(!$('#summaryPanel').hidden)syncSummaryPanel();showEmpty();if(wasReading)revealScene($('#conversation'),'back');renderThreads();renderSideFiles();$('#prompt').focus()
 }
 function useSelectedFolder(){if(!folderBrowse.selected)return;setWorkspace(folderBrowse.selected);$('#folderDialog').close();startNewTask()}
 function useProjectless(){setProjectless();$('#folderDialog').close();startNewTask()}
@@ -354,6 +383,7 @@ async function deleteThread(thread){
   if(!await confirmThreadDeletion(message))return;
   try{
     await rpc('thread/delete',{threadId:thread.id});
+    drafts.remove(thread.id);
     const wasActive=state.active?.id===thread.id;
     state.threads=state.threads.filter(item=>item.id!==thread.id);
     await refreshThreadList();
@@ -440,6 +470,7 @@ async function subscribeToLoadedThread(thread) {
     // Subscribe to the existing server-side thread so pending desktop
     // approval requests reach the browser without starting a second writer.
     await rpc('thread/resume', {threadId: thread.id, excludeTurns: true});
+    if (state.active?.id === thread.id) queue.refresh();
   } catch (error) {
     console.warn('Could not subscribe to the loaded Codex thread', error.message);
   } finally {
@@ -474,6 +505,9 @@ function prepareThread(summary) {
   beginComposerDraft();
   setActiveTurnId('');
   state.active=summary;
+  queue.clear();
+  drafts.open('thread:' + summary.id);
+  queue.refresh();
   state.composerMentions=[];
   state.turnWindow=null;
   clearConversationRuntime();
@@ -756,7 +790,11 @@ function reconcileTurnStream(turnId,stream,events){
     }
     groups.get(group).add(el);
   }
-  for(const [activity,rows] of groups)orderChildren(activity.querySelector('.activity-items'),rows,true);
+  for(const [activity,rows] of groups){
+    const box=activity.querySelector('.activity-items');
+    if([...rows].some((row,i)=>box.children[2*i]!==row))changed.add(activity);
+    orderChildren(box,rows,true);
+  }
   for(const activity of changed)updateActivitySummary(activity);
   orderChildren(stream,blocks);
   if(stream.lastElementChild?.matches('[data-agent-activity-group]'))state.activities.set(turnId,stream.lastElementChild);
@@ -892,7 +930,7 @@ function upsertItem(item,turnId,root=$('#conversation'),live=true,steering){
 }
 function activityGroupExpansionKey(activity){const threadId=state.active?.id,turnId=activity.closest('[data-turn-id]')?.dataset.turnId,anchor=activity.dataset.activityGroupAnchor;return threadId&&turnId&&anchor?`codex-webui-activity-group:${threadId}:${turnId}:${anchor}`:null}
 function savedActivityGroupExpansion(activity){const key=activityGroupExpansionKey(activity),saved=key&&localStorage.getItem(key);return saved==='open'?true:saved==='closed'?false:null}
-function setActivityGroupOpen(activity,open,persist=false){const button=activity.querySelector('.activity-summary'),items=activity.querySelector('.activity-items');button.classList.toggle('open',open);items.classList.toggle('open',open);if(persist&&open)revealScene(items);if(persist&&!activity.classList.contains('single')){const key=activityGroupExpansionKey(activity);if(key)localStorage.setItem(key,open?'open':'closed')}}
+function setActivityGroupOpen(activity,open,persist=false){const button=activity.querySelector('.activity-summary'),items=activity.querySelector('.activity-items');button.setAttribute('aria-expanded',String(open));button.classList.toggle('open',open);items.classList.toggle('open',open);if(persist&&open)revealScene(items);if(persist&&!activity.classList.contains('single')){const key=activityGroupExpansionKey(activity);if(key)localStorage.setItem(key,open?'open':'closed')}}
 function createActivityGroup(stream,itemId,standalone=false){
   const activity=document.createElement('div');
   activity.className='activity-group active';
@@ -904,7 +942,18 @@ function createActivityGroup(stream,itemId,standalone=false){
   stream.append(activity);
   return activity;
 }
-function ensureActivity(turnId,root,itemId,standalone=false){const turn=ensureTurnTimeline(turnId,root),stream=turn.querySelector('.turn-event-stream'),existing=itemId?turn.querySelector(`[data-item-id="${CSS.escape(String(itemId))}"]`)?.closest('[data-agent-activity-group]'):null;if(existing)return existing;let activity=standalone?null:state.activities.get(turnId);if(!activity?.isConnected||activity.parentElement!==stream||stream.lastElementChild!==activity||activity.dataset.standalone==='true'){activity=createActivityGroup(stream,itemId,standalone);state.activities.set(turnId,activity)}if(!state.activityItems.has(turnId))state.activityItems.set(turnId,new Map);return activity}
+function ensureActivity(turnId, root, itemId, standalone=false) {
+  const turn = ensureTurnTimeline(turnId, root), stream = turn.querySelector('.turn-event-stream');
+  const existing = itemId && turn.querySelector(`[data-item-id="${CSS.escape(String(itemId))}"]`)?.closest('[data-agent-activity-group]');
+  if (existing) return existing;
+  let activity = state.activities.get(turnId);
+  if (standalone || !activity?.isConnected || activity.parentElement !== stream || stream.lastElementChild !== activity
+    || activity.dataset.standalone || activity.querySelector('.approval-card')) {
+    activity = createActivityGroup(stream, itemId, standalone);
+    state.activities.set(turnId, activity);
+  }
+  return activity;
+}
 function joinActivityText(value){if(typeof value==='string')return value;if(Array.isArray(value))return value.filter(part=>typeof part==='string').join('\n');return''}
 function activityOutput(item){if(item.type==='reasoning')return joinActivityText(item.summary).trim()||joinActivityText(item.content).trim();const output=item.aggregatedOutput??item.output?.aggregatedOutput??item.output;if(typeof output==='string')return output;if(Array.isArray(output))return output.join('\n');return joinActivityText(item.content)||(item.result?JSON.stringify(item.result,null,2):'')}
 function commandText(item){return item.command||(item.commandActions||[]).map(action=>action?.command).filter(Boolean).join('\n')||''}
@@ -955,7 +1004,57 @@ function completedActivityPrimaryItem(items){const summaries=items.map(item=>({i
 function setActivitySummaryIcon(activity,item){const holder=activity.querySelector('.activity-summary-icon'),icon=item&&activityIconName(item);if(holder){holder.hidden=!icon;holder.innerHTML=icon?codexIcon(icon):''}}
 function commandRowSummary(item,data,expanded){if(data.active)return data.label;const interrupted=item.executionStatus==='interrupted'||item.status==='interrupted'||item.status==='cancelled',command=commandText(item);if(expanded)return interrupted?'Stopped command':'Ran command';return`${interrupted?'Stopped':'Ran'}${command?` ${command}`:' command'}`}
 function updateCommandRowSummary(row,item,data,expanded=row.classList.contains('expanded')){const summary=row.querySelector('.activity-name');if(summary)summary.textContent=commandRowSummary(item,data,expanded)}
-function updateActivitySummary(activity){const turn=activity.closest('[data-turn-id]'),turnId=turn?.dataset.turnId,allItems=state.activityItems.get(turnId),rows=[...activity.querySelectorAll('.activity-item')],items=rows.map(row=>allItems?.get(row.dataset.itemId)).filter(Boolean),summary=activity.querySelector('.activity-summary-copy');if(!turn||!summary)return;activity.classList.toggle('single',items.length===1);const activeItem=items.findLast?.(item=>summarizeActivity(item).active)||[...items].reverse().find(item=>summarizeActivity(item).active),savedOpen=savedActivityGroupExpansion(activity);if(activeItem){const data=summarizeActivity(activeItem);setActivitySummaryIcon(activity,activeItem);summary.textContent=data.label;summary.classList.add('loading-shimmer');activity.classList.add('active');setActivityGroupOpen(activity,items.length===1||(savedOpen??true))}else{setActivitySummaryIcon(activity,completedActivityPrimaryItem(items));summary.textContent=completedActivitySummary(items);summary.classList.remove('loading-shimmer');activity.classList.remove('active');setActivityGroupOpen(activity,items.length===1||(savedOpen??false))}syncWorkedForDivider(turnId)}
+// Keep each event and its paired output in place for deltas and reordered snapshots.
+// Adjacent successful reads share a visible, deduplicated list like the TUI.
+function compactReadRows(rows, data) {
+  let first, names;
+  function flush() {
+    if (first) first.textContent = [...names].join(', ');
+    first = null;
+  }
+  rows.forEach((row, i) => {
+    const info = data[i];
+    row.hidden = false;
+    if (info.category !== 'read' || info.active || info.tone === 'error') {
+      flush();
+      return;
+    }
+    if (!first) {
+      first = row.querySelector('.activity-detail');
+      names = new Set();
+    } else row.hidden = true;
+    names.add(shortPath(info.detail));
+  });
+  flush();
+}
+function updateActivitySummary(activity) {
+  const turn = activity.closest('[data-turn-id]'), turnId = turn?.dataset.turnId;
+  const allItems = state.activityItems.get(turnId), summary = activity.querySelector('.activity-summary-copy');
+  if (!turn || !summary) return;
+  const rows = [...activity.querySelectorAll('.activity-item')];
+  const items = rows.map(row => allItems?.get(row.dataset.itemId));
+  if (!items.length || items.some(item => !item)) return;
+  const data = items.map(summarizeActivity);
+  const activeItem = items.findLast((item,i) => data[i].active);
+  const commands = items.every(item => item.type === 'commandExecution');
+  const exploring = commands && data.every(info => ['read','list','search'].includes(info.category));
+  const failed = data.filter(info => info.tone === 'error').length;
+  activity.classList.toggle('commands', commands);
+  activity.classList.toggle('single', items.length === 1);
+  activity.classList.toggle('active', !!activeItem);
+  summary.classList.toggle('loading-shimmer', !!activeItem);
+  setActivitySummaryIcon(activity, activeItem || completedActivityPrimaryItem(items));
+  compactReadRows(rows, data);
+  if (commands && items.length > 1) {
+    const label = exploring ? (activeItem ? 'Exploring' : 'Explored') :
+      (activeItem ? 'Running commands' : 'Ran commands');
+    summary.textContent = t(label) + ' · ' + items.length + (failed ? ' · ' + t('{count} failed', {count:failed}) : '');
+  } else {
+    summary.textContent = activeItem ? summarizeActivity(activeItem).label : completedActivitySummary(items);
+  }
+  setActivityGroupOpen(activity, items.length === 1 || (savedActivityGroupExpansion(activity) ?? (!!activeItem || exploring)));
+  syncWorkedForDivider(turnId);
+}
 function addActivity(item,activity,id=activityItemId(item)){const data=summarizeActivity(item),turn=activity.closest('[data-turn-id]'),turnId=turn.dataset.turnId,items=state.activityItems.get(turnId)||new Map,box=activity.querySelector('.activity-items');items.set(id,item);state.activityItems.set(turnId,items);let row=box.querySelector(`[data-item-id="${CSS.escape(id)}"]`);if(!row){row=document.createElement('div');row.className='activity-item entering';row.dataset.itemId=id;box.append(row);const out=document.createElement('div');out.className='activity-output';box.append(out)}const imageView=item.type==='imageView',reasoning=item.type==='reasoning',command=item.type==='commandExecution'&&data.category==='command',fileChange=item.type==='fileChange',wasActive=row.dataset.activityWasActive==='true',savedExpanded=savedActivityItemExpansion(row),existingExpanded=row.dataset.expansionInitialized?row.classList.contains('expanded'):imageView,expanded=reasoning?(data.active?true:wasActive?false:(savedExpanded??existingExpanded)):(savedExpanded??existingExpanded);row.dataset.expansionInitialized='true';row.dataset.activityWasActive=String(data.active);row.className=`activity-item ${command?'command-activity ':''}${reasoning?'reasoning-activity ':''}${imageView?'image-activity ':''}${fileChange?'file-change-activity ':''}${data.active?'active':'settled'} ${data.tone}`;if(command){state.motion.get(row)?.destroy();state.motion.delete(row);row.innerHTML=`<span class="activity-command-icon">${icons.terminal}</span><div class="activity-copy"><div class="activity-name ${data.active?'loading-shimmer':''}">${escapeHtml(commandRowSummary(item,data,expanded))}</div></div><span class="activity-command-chevron">${icons.chevron}</span>`}else if(reasoning){state.motion.get(row)?.destroy();state.motion.delete(row);row.innerHTML=`<div class="activity-copy"><div class="activity-name ${data.active?'loading-shimmer':''}">${escapeHtml(data.label)}</div></div><span class="activity-reasoning-chevron">${icons.chevron}</span>`}else{const detail=shortPath(data.detail||'');row.innerHTML=`${motionIcon(data.animation)}<div class="activity-copy"><div class="activity-name ${data.active?'loading-shimmer':''}"><span class="activity-label">${escapeHtml(data.label)}</span>${detail?` <span class="activity-detail">${escapeHtml(detail)}</span>`:''}</div></div><span class="activity-result">${fileChange?icons.chevron:''}</span>`}const out=row.nextElementSibling;renderActivityOutput(out,item,data);const reasoningOutput=reasoning&&!!activityOutput(item),expandable=imageView||command||fileChange||(reasoning&&!data.active&&reasoningOutput)||(!reasoning&&!isExplorationActivity(item,data)&&!!activityOutput(item));if(reasoning&&data.active&&reasoningOutput){row.removeAttribute('role');row.removeAttribute('aria-expanded');row.tabIndex=-1;row.classList.add('expanded')}else if(expandable){row.setAttribute('role','button');row.tabIndex=0;setActivityExpanded(row,expanded)}else{row.removeAttribute('role');row.removeAttribute('aria-expanded');row.tabIndex=-1;row.classList.remove('expanded')}row.onclick=expandable?()=>{const next=!row.classList.contains('expanded');setActivityExpanded(row,next,true);if(command)updateCommandRowSummary(row,item,data,next)}:null;row.onkeydown=expandable?event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();row.click()}}:null;if(!command&&!reasoning){if(data.active)mountMotion(row,data.animation);else stopMotion(row,data.tone)}updateActivitySummary(activity);return row}
 function diffForTurn(turnId){return state.turnDiffs.get(turnId)||null}
 function recordTurnReview(turnId,raw,source='fileChange'){if(!turnId||!raw)return null;const existing=state.turnDiffs.get(turnId);if(source!=='native'&&existing?.source==='native')return existing;const review=parseUnifiedDiff(raw);if(!review.hasChanges)return null;review.turnId=turnId;review.raw=raw;review.source=source;state.turnDiffs.set(turnId,review);state.activeReview=review;$('#reviewTab').hidden=false;renderChanges();return review}
@@ -969,6 +1068,10 @@ async function applyActiveReviewPatch(){const review=state.activeReview;if(!revi
 function applyTerminalInteraction(p){const itemId=String(p.itemId),current=state.activityItems.get(p.turnId)?.get(itemId);if(current?.type!=='commandExecution')return;let buffer=current.terminalInputBuffer||'',commands=[];for(const char of String(p.stdin||'')){if(char==='\r'||char==='\n'){const command=buffer.trim();if(command)commands.push(command);buffer='';continue}if(char==='\u0003'){buffer='';continue}if(char==='\b'||char==='\u007f'){buffer=buffer.slice(0,-1);continue}buffer+=char}const actions=[...(current.commandActions||[]),...commands.map(command=>({type:'unknown',command}))];upsertItem({...current,status:'inProgress',terminalInputBuffer:buffer,commandActions:actions},p.turnId)}
 
 function onNotification(method,p){
+  if(method==='thread/queue/changed'){
+    if(p.threadId===state.active?.id)queue.refresh();
+    return;
+  }
   if(method==='serverRequest/resolved'){
     const req=pendingRequests.get(p.requestId);
     if(!req||!p.threadId||req.params.threadId===p.threadId)removeRequest(p.requestId);
@@ -1126,8 +1229,8 @@ function moveComposerAutocomplete(delta){if(!autocompleteState.items.length)retu
 function setPlanMode(active){state.planMode=Boolean(active);refreshComposerPlaceholder();syncPermissionControl()}
 function applyAutocompleteToken(match,replacement){const input=$('#prompt'),result=applyComposerSuggestion(input.value,match,replacement);input.value=result.text;input.setSelectionRange(result.cursor,result.cursor);resizePrompt()}
 function renderContextTray(){const tray=$('#composerContextTray');tray.innerHTML='';for(const mention of state.composerMentions){const chip=document.createElement('div');chip.className='composer-context-chip';chip.dataset.contextId=mention.id;chip.innerHTML=`${codexIcon(mention.icon||'file')}<span>${escapeHtml(mention.title)}</span><button type="button" aria-label="Remove ${escapeHtml(mention.title)}">${codexIcon('x')}</button>`;chip.querySelector('button').onclick=()=>{state.composerMentions=state.composerMentions.filter(item=>item.id!==mention.id);renderContextTray()};tray.append(chip)}tray.hidden=!state.composerMentions.length}
-function selectComposerAutocomplete(index=autocompleteState.selected){const item=autocompleteState.items[index],match=autocompleteState.match;if(!item||!match)return;const id=item.id;if(item.source==='action'&&id==='choose-project'){closeComposerAutocomplete();openFolderPicker()}else if(item.source==='file'||item.source==='folder'){applyAutocompleteToken(match,`@${item.path}`);if(!state.composerMentions.some(mention=>mention.id===item.id))state.composerMentions.push({...item});renderContextTray();closeComposerAutocomplete()}else if(item.source==='task'){applyAutocompleteToken(match,`@${item.title}`);if(!state.composerMentions.some(mention=>mention.id===item.id))state.composerMentions.push({...item});renderContextTray();closeComposerAutocomplete()}else{if(id==='init')applyAutocompleteToken(match,'/init');closeComposerAutocomplete();if(id==='plan'){setPlanMode(!state.planMode);$('#prompt').value='';resizePrompt()}else if(id==='model'){ $('#prompt').value='';resizePrompt();openModelMenu()}else if(id==='reasoning'){ $('#prompt').value='';resizePrompt();openModelMenu()}else if(id==='project'){ $('#prompt').value='';resizePrompt();openFolderPicker()}else if(id==='mcp'){ $('#prompt').value='';resizePrompt();toast('MCP status requires the native desktop status surface.')}else if(id==='compact'){ $('#prompt').value='';resizePrompt();toast('Compact requires the native desktop command bridge.')}else if(id==='status'){ $('#prompt').value='';resizePrompt();toast(state.active?.id?`Task ${state.active.id}`:'No active task')}}requestAnimationFrame(()=>$('#prompt').focus())}
-function handlePromptInput(){resizePrompt();updateComposerAutocomplete()}
+function selectComposerAutocomplete(index=autocompleteState.selected){const item=autocompleteState.items[index],match=autocompleteState.match;if(!item||!match)return;const id=item.id;if(item.source==='action'&&id==='choose-project'){closeComposerAutocomplete();openFolderPicker()}else if(item.source==='file'||item.source==='folder'){applyAutocompleteToken(match,`@${item.path}`);if(!state.composerMentions.some(mention=>mention.id===item.id))state.composerMentions.push({...item});renderContextTray();closeComposerAutocomplete()}else if(item.source==='task'){applyAutocompleteToken(match,`@${item.title}`);if(!state.composerMentions.some(mention=>mention.id===item.id))state.composerMentions.push({...item});renderContextTray();closeComposerAutocomplete()}else{if(id==='init')applyAutocompleteToken(match,'/init');closeComposerAutocomplete();if(id==='plan'){setPlanMode(!state.planMode);$('#prompt').value='';resizePrompt()}else if(id==='model'){ $('#prompt').value='';resizePrompt();openModelMenu()}else if(id==='reasoning'){ $('#prompt').value='';resizePrompt();openModelMenu()}else if(id==='project'){ $('#prompt').value='';resizePrompt();openFolderPicker()}else if(id==='mcp'){ $('#prompt').value='';resizePrompt();toast('MCP status requires the native desktop status surface.')}else if(id==='compact'){ $('#prompt').value='';resizePrompt();toast('Compact requires the native desktop command bridge.')}else if(id==='status'){ $('#prompt').value='';resizePrompt();toast(state.active?.id?`Task ${state.active.id}`:'No active task')}}drafts.save();requestAnimationFrame(()=>$('#prompt').focus())}
+function handlePromptInput(){drafts.save();resizePrompt();updateComposerAutocomplete()}
 function handlePromptKeydown(event) {
   // Some browsers report an IME key as 229 at the composition boundary.
   if (event.isComposing || event.keyCode === 229) return;
@@ -1168,6 +1271,20 @@ let attachmentUploadQueue = Promise.resolve();
 let pendingAttachmentUploads = 0;
 let composerDraftId = 0;
 let activeUploadController = null;
+const drafts = composerDrafts($('#prompt'), resizePrompt, () => toast(t('Draft storage unavailable')));
+const queue = messageQueue($('#messageQueue'), {
+  rpc, t, toast, current: () => state.active?.id, turn: activeTurnId, sync: () => scheduleActiveThreadSync(0),
+  recover(text) {
+    const input = $('#prompt');
+    input.value = [input.value, text].filter(Boolean).join('\n\n');
+    drafts.save();
+    resizePrompt();
+  },
+});
+function openNewDraft() {
+  queue.clear();
+  drafts.open('new:' + (state.projectless ? '~' : $('#projectPath').textContent));
+}
 
 function beginComposerDraft() {
   composerDraftId++;
@@ -1240,6 +1357,7 @@ async function uploadAttachmentFiles(files, draftIsCurrent, signal) {
       }
       if (!draftIsCurrent()) break;
       prompt.value += `${prompt.value ? '\n' : ''}Attached file: ${JSON.stringify(result.path)}`;
+      drafts.save();
       resizePrompt();
     } catch (error) {
       if (error?.name === 'AbortError' || !draftIsCurrent()) break;
@@ -1248,7 +1366,87 @@ async function uploadAttachmentFiles(files, draftIsCurrent, signal) {
   }
 }
 
-async function submitPrompt(event){event.preventDefault();closeComposerAutocomplete();closePermissionMenu();const input=$('#prompt'),text=input.value.trim(),turnId=activeTurnId(),originThreadId=state.active?.id||null;const originChanged=()=>Boolean(originThreadId)&&state.active?.id!==originThreadId;if(pendingAttachmentUploads&&!(turnId&&!text))return;if(turnId&&!text){if(state.active){try{await rpc('turn/interrupt',{threadId:originThreadId,turnId})}catch(error){if(originChanged())return;if(bridgeErrorCode(error)===NO_ACTIVE_TURN){if(activeTurnId()===turnId)setActiveTurnId('');scheduleActiveThreadSync(0)}else if(!error?.silentTransportSwitch)toast(t(threadInputErrorMessage(error)),5200)}}return}if(!text)return;readingHistory=false;if(!state.active)resetActiveThreadSync();const mentions=state.composerMentions;input.value='';state.composerMentions=[];renderContextTray();resizePrompt();const restoreInput=()=>{input.value=text;state.composerMentions=mentions;renderContextTray();resizePrompt()};if(turnId&&state.active){let resumed=false;const steer=async(id,forceResume=false)=>{if(forceResume||state.active?.canAcceptDirectInput!==true){await resumeActiveThread();resumed=true;if(originChanged())throw createBridgeError('Turn recovery superseded by navigation',NO_ACTIVE_TURN)}await rpc('turn/steer',{threadId:originThreadId,expectedTurnId:id,input:[{type:'text',text}]});if(!originChanged())scheduleActiveThreadSync(0)};try{await steer(turnId);return}catch(error){if(originChanged()){restoreInput();return}let failure=error;if(!resumed&&bridgeErrorCode(error)===THREAD_NOT_FOUND){try{await steer(turnId,true);return}catch(resumeError){failure=resumeError}}if(bridgeErrorCode(failure)!==NO_ACTIVE_TURN){restoreInput();if(!failure?.silentTransportSwitch)toast(t(threadInputErrorMessage(failure)),5200);return}if(activeTurnId()===turnId)setActiveTurnId('');await syncActiveThread();if(originChanged()){restoreInput();return}const refreshed=activeTurnId();if(refreshed&&refreshed!==turnId){try{await steer(refreshed);return}catch(refreshError){if(originChanged()){restoreInput();return}if(bridgeErrorCode(refreshError)!==NO_ACTIVE_TURN){restoreInput();if(!refreshError?.silentTransportSwitch)toast(t(threadInputErrorMessage(refreshError)),5200);return}if(activeTurnId()===refreshed)setActiveTurnId('')}}}}if(originChanged()){restoreInput();return}if(turnId&&!state.active)setActiveTurnId('');let optimisticId=null;try{if(!state.active){const startingProjectless=state.projectless,cwd=$('#projectPath').textContent.replace(/^~/,state.config.home);const res=await rpc('thread/start',{cwd,model:state.selectedModel,...permissionThreadPolicy(),sessionStartSource:'startup'});state.active=addStartedThread({...res.thread,projectless:startingProjectless});rememberActiveThread(state.active.id);renderContextUsage();renderHeader();renderThreads();$('#conversation').innerHTML=''}else if(state.active.canAcceptDirectInput!==true)await resumeActiveThread();if(originChanged()){restoreInput();return}const optimistic={id:'local-'+Date.now(),type:'userMessage',content:[{type:'text',text}]};optimisticId=optimistic.id;upsertItem(optimistic,'optimistic');await rpc('turn/start',{threadId:state.active.id,input:[{type:'text',text}],model:state.selectedModel,effort:$('#effortSelect').value,cwd:state.active.cwd,...permissionTurnPolicy(state.active.cwd)});}catch(error){if(optimisticId){state.items.get(optimisticId)?.remove();state.items.delete(optimisticId)}restoreInput();if(!error?.silentTransportSwitch)toast(t(threadInputErrorMessage(error)),5200)}}
+async function submitPrompt(event) {
+  event.preventDefault();
+  closeComposerAutocomplete();
+  closePermissionMenu();
+  const input = $('#prompt'), text = input.value.trim(), turnId = activeTurnId();
+  const originThreadId = state.active?.id, draftId = composerDraftId;
+  const originChanged = () => draftId !== composerDraftId || (originThreadId && state.active?.id !== originThreadId);
+  if (pendingAttachmentUploads && !(turnId && !text)) return;
+  if (turnId && !text && originThreadId) {
+    try { await rpc('turn/interrupt', {threadId:originThreadId, turnId}); }
+    catch (error) {
+      if (originChanged()) return;
+      if (bridgeErrorCode(error) === NO_ACTIVE_TURN) {
+        if (activeTurnId() === turnId) setActiveTurnId('');
+        scheduleActiveThreadSync(0);
+      } else if (!error?.silentTransportSwitch) toast(t(threadInputErrorMessage(error)), 5200);
+    }
+    return;
+  }
+  if (!text) return;
+  readingHistory = false;
+  if (!state.active) resetActiveThreadSync();
+  const draft = drafts.submitting(), mentions = state.composerMentions;
+  input.value = '';
+  state.composerMentions = [];
+  renderContextTray();
+  resizePrompt();
+  let optimisticId;
+  try {
+    const parts = [{type:'text', text}];
+    if (!state.active) {
+      const startingProjectless = state.projectless, cwd = $('#projectPath').textContent.replace(/^~/, state.config.home);
+      const res = await rpc('thread/start', {cwd, model:state.selectedModel, ...permissionThreadPolicy(), sessionStartSource:'startup'});
+      if (originChanged()) return;
+      state.active = addStartedThread({...res.thread, projectless:startingProjectless});
+      draft.created(state.active.id);
+      rememberActiveThread(state.active.id);
+      renderContextUsage();
+      renderHeader();
+      renderThreads();
+      $('#conversation').innerHTML = '';
+    } else if (state.active.canAcceptDirectInput !== true) {
+      await resumeActiveThread();
+      if (originChanged()) return;
+    }
+    if (originThreadId && (turnId || activeTurnId() || state.active.status?.type === 'active')) {
+      // The app server also drains the queue if the turn finishes during this request.
+      const clientUserMessageId = crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join('-');
+      const params = {threadId:originThreadId, clientUserMessageId, input:parts};
+      try { await rpc('thread/queue/add', params); }
+      catch (error) {
+        if (originChanged() || bridgeErrorCode(error) !== THREAD_NOT_FOUND) throw error;
+        await resumeActiveThread();
+        if (originChanged()) return;
+        await rpc('thread/queue/add', params);
+      }
+      draft.accepted();
+      if (!originChanged()) {
+        queue.refresh();
+        scheduleActiveThreadSync(0);
+      }
+      return;
+    }
+    optimisticId = 'local-' + Date.now();
+    upsertItem({id:optimisticId, type:'userMessage', content:parts}, 'optimistic');
+    await rpc('turn/start', {threadId:state.active.id, input:parts, model:state.selectedModel,
+      effort:$('#effortSelect').value, cwd:state.active.cwd, ...permissionTurnPolicy(state.active.cwd)});
+    draft.accepted();
+  } catch (error) {
+    if (originChanged()) return;
+    if (optimisticId) {
+      state.items.get(optimisticId)?.remove();
+      state.items.delete(optimisticId);
+    }
+    if (draft.restore()) {
+      state.composerMentions = mentions;
+      renderContextTray();
+    }
+    if (!error?.silentTransportSwitch) toast(t(threadInputErrorMessage(error)), 5200);
+  }
+}
 function threadSummarySignature(threads){return JSON.stringify(threads.map(thread=>[thread.id,thread.updatedAt,thread.recencyAt,thread.status,thread.cwd,thread.sidebarProject]))}
 function applyThreadSummaries(threads){
   const previousKey=currentSidebarProjectKey();
@@ -1271,7 +1469,7 @@ function resetActiveThreadSync(){finishConversationRead();activeThreadSyncGenera
 function scheduleActiveThreadSync(delay=ACTIVE_THREAD_SYNC_IDLE_MS){clearTimeout(activeThreadSyncTimer);if(!state.active)return;activeThreadSyncTimer=setTimeout(syncActiveThread,document.visibilityState==='hidden'?Math.max(delay,6000):delay)}
 async function latestThreadTurn(threadId){try{const live=await rpc('host/thread/live',{threadId});if(live?.active&&live.turn)return live.turn}catch{}try{const result=await rpc('thread/turns/list',{threadId,limit:1,sortDirection:'desc',itemsView:'full'});return result.data?.[0]||null}catch{const result=await rpc('thread/read',{threadId,includeTurns:true});return result.thread?.turns?.at(-1)||null}}
 function activeTurnId(){return $('#sendButton')?.dataset.turnId||''}
-function syncComposerSubmitState(){const button=$('#sendButton');if(!button)return;const mode=activeTurnId()?($('#prompt').value.trim()?'steer':'stop'):'send',label=mode==='stop'?'Stop':mode==='steer'?'Steer':'Send message';button.dataset.submitMode=mode;button.classList.toggle('stop',mode==='stop');button.classList.toggle('steer',mode==='steer');button.innerHTML=codexIcon(mode==='stop'?'square':'arrowUp');button.title=t(label);button.setAttribute('aria-label',t(label));syncAttachmentUploadControls()}
+function syncComposerSubmitState(){const button=$('#sendButton');if(!button)return;const mode=activeTurnId()?($('#prompt').value.trim()?'queue':'stop'):'send',label=mode==='stop'?'Stop':mode==='queue'?'Queue message':'Send message';button.dataset.submitMode=mode;button.classList.toggle('stop',mode==='stop');button.classList.toggle('queue',mode==='queue');button.innerHTML=codexIcon(mode==='stop'?'square':'arrowUp');button.title=t(label);button.setAttribute('aria-label',t(label));syncAttachmentUploadControls()}
 function syncTurnWorkingIndicator(){
   const root=$('#conversation'),current=root.querySelector('.turn-working');
   const turnId=state.connected?activeTurnId():'';
@@ -1287,7 +1485,7 @@ function syncTurnWorkingIndicator(){
   indicator.innerHTML='<span class="turn-working-spinner" aria-hidden="true"></span><span data-i18n-ui>Working</span>';
   turn.append(indicator);
 }
-function setActiveTurnId(turnId=''){const button=$('#sendButton');if(!button)return;const previous=button.dataset.turnId;button.dataset.turnId=turnId||'';if(previous&&previous!==turnId)syncAsyncQuestions(previous,false);if(turnId)syncAsyncQuestions(turnId,true);syncComposerSubmitState();syncTurnWorkingIndicator()}
+function setActiveTurnId(turnId=''){const button=$('#sendButton');if(!button)return;const previous=button.dataset.turnId;button.dataset.turnId=turnId||'';if(previous!==turnId&&!$('#messageQueue').hidden)queue.refresh();if(previous&&previous!==turnId)syncAsyncQuestions(previous,false);if(turnId)syncAsyncQuestions(turnId,true);syncComposerSubmitState();syncTurnWorkingIndicator()}
 function syncTurnRuntime(turn){const active=turn?.status==='inProgress';if(active)setActiveTurnId(turn.id);else if(activeTurnId()===turn?.id)setActiveTurnId('')}
 function syncTurnSnapshot(turn,threadId=state.active?.id){if(!turn||!threadId||threadId!==state.active?.id)return false;const root=$('#conversation'),nearBottom=nearConversationBottom(root),turns=state.active.turns||[],index=turns.at(-1)?.id===turn.id?turns.length-1:turns.findIndex(existing=>existing.id===turn.id);if(index<0)turns.push(turn);else turns[index]=turn;state.active.turns=turns;root.querySelectorAll('.conversation-loading').forEach(node=>node.remove());renderTurn(turn,root);syncTurnRuntime(turn);if(nearBottom){readingHistory=false;scrollBottom()}return true}
 function syncActiveThread(){if(activeThreadSyncPromise){if(activeThreadSyncPromiseGeneration===activeThreadSyncGeneration)return activeThreadSyncPromise;return activeThreadSyncPromise.then(()=>syncActiveThread())}activeThreadSyncPromiseGeneration=activeThreadSyncGeneration;activeThreadSyncPromise=runActiveThreadSync().finally(()=>{activeThreadSyncPromise=null});return activeThreadSyncPromise}
@@ -1597,6 +1795,7 @@ function boot(){
   delete globalThis.__webuiBridge;
   if(config.projectless||savedProject==='~')setProjectless();
   else setWorkspace(savedProject||config.defaultCwd||'.');
+  openNewDraft();
   refreshComposerPlaceholder();
   const initialSettingsPage=settingsRoutePage();
   if(initialSettingsPage)showSettings(initialSettingsPage,{updateRoute:false});

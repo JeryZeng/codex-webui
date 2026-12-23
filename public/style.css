@@ -957,3 +957,15 @@ html.mobile-device.mobile-wide{--sidebar-w:clamp(210px,29vw,260px)}
 .mobile-device.mobile-adaptive .app-shell,.mobile-device.mobile-adaptive .topbar{transition:none}
 .mobile-device.mobile-wide .mobile-sidebar-toggle,.mobile-device.mobile-wide .sidebar-backdrop{display:none}
 .mobile-device.mobile-wide .sidebar-search-panel{width:calc(var(--sidebar-w) - 16px)}
+
+#messageQueue:not([hidden]){display:grid;gap:4px;max-height:min(148px,22dvh);overflow:auto;margin:5px 8px;overscroll-behavior:contain}
+#messageQueue>div{display:flex;align-items:center;gap:10px;padding-left:10px;border-radius:12px;background:color-mix(in srgb,var(--app-link) 8%,transparent)}
+#messageQueue span{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:13px}
+#messageQueue button{flex:none;color:var(--app-link);padding:0 12px;min-height:40px;font-size:13px;font-weight:600}
+#messageQueue button:disabled{opacity:.5}
+.activity-group.commands:not(.single) .activity-items{margin:2px 0 0 7px;padding:2px 0 2px 12px;border-left:1px solid var(--app-border-default)}
+.activity-group .activity-item[hidden]{display:none}
+.activity-group.commands .activity-items.open{display:flex;align-items:stretch;flex-direction:column}
+.activity-group.commands .activity-detail{white-space:normal;overflow-wrap:anywhere}
+.activity-group.commands .activity-item.error .activity-name{color:var(--app-error,#d45346)}
+.activity-group.commands .activity-summary .activity-chevron{opacity:.75}

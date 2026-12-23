@@ -27,6 +27,9 @@ Codex WebUI connects directly to `codex app-server --stdio` and exposes the loca
 ## Highlights
 
 - Real `codex app-server --stdio` bridge over WebSocket
+- Unsent text stays on this device per conversation, with one new-task draft per project. Successful submission clears it. Keep local drafts in mind on shared browsers.
+- While a turn runs, new messages join the Codex server queue. Select **Steer now** to send one into the running turn or **Send now** to resume after an interrupt. Requires a Codex CLI with the experimental `thread/queue/*` methods.
+- Contiguous command groups combine repeated file reads. With task notifications enabled, a focused browser can chime on completion after your first interaction.
 - Real model catalog, reasoning effort options, threads, and streaming turns
 - Command, file-change, network, and permission approval surfaces
 - Approval scopes such as **Allow once**, **Allow similar commands**, and session-level approval

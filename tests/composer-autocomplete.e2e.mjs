@@ -80,7 +80,7 @@ if(errors.length
   ||!mentionSelected.menuHidden
   ||mentionSelected.trayHidden
   ||!mentionSelected.chips.includes('package.json')
-  ||reset.value!==''
+  ||reset.value!==mentionSelected.value
   ||!reset.trayHidden
   ||reset.chips!==0
   ||mobileLayout.left<0||mobileLayout.right>mobileLayout.innerWidth

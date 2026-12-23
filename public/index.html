@@ -105,6 +105,7 @@ __STYLES__
     </section>
     <div class="composer-dock">
       <form class="composer" id="composer">
+        <div id="messageQueue" aria-live="polite" hidden></div>
         <div class="composer-autocomplete" id="composerAutocomplete" role="listbox" aria-label="Composer suggestions" hidden></div>
         <div class="composer-context-tray" id="composerContextTray" aria-label="Attached context" hidden></div>
         <div class="prompt-editor">
@@ -290,7 +291,7 @@ __STYLES__
         <div class="settings-row"><span><strong>Project</strong><small>Working folder used for new chats</small></span><span id="settingsProjectValue"></span></div>
         <div class="settings-section-title settings-section-spaced">Notifications</div>
         <label class="settings-row settings-toggle-row" id="settingsTaskNotifyRow">
-          <span><strong>Task notifications</strong><small>Show a browser notification when a task completes</small></span>
+          <span><strong>Task notifications</strong><small>Play a completion sound in the foreground and notify in the background</small></span>
           <input id="settingsTaskNotifyToggle" type="checkbox">
           <span class="settings-switch" aria-hidden="true"></span>
         </label>
