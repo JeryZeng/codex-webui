@@ -994,7 +994,7 @@ function createActivityGroup(stream,itemId,standalone=false){
   activity.dataset.agentActivityGroup='';
   activity.dataset.activityGroupAnchor=String(itemId||'activity');
   if(standalone)activity.dataset.standalone='true';
-  activity.innerHTML=`<button class="activity-summary open"><span class="activity-summary-icon" aria-hidden="true"></span><span class="activity-summary-copy loading-shimmer">Working</span>${icons.chevron}</button><div class="activity-items open"></div>`;
+  activity.innerHTML=`<button class="activity-summary open"><span class="activity-summary-icon" aria-hidden="true"></span><span class="activity-summary-copy loading-shimmer">Working</span><span class="activity-summary-count"></span>${icons.chevron}</button><div class="activity-items open"></div>`;
   activity.querySelector('.activity-summary').onclick=()=>setActivityGroupOpen(activity,!activity.querySelector('.activity-summary').classList.contains('open'),true);
   stream.append(activity);
   return activity;
@@ -1117,10 +1117,14 @@ function updateActivitySummary(activity) {
   if ((commands || tools) && items.length > 1) {
     const label = tools ? (activeItem ? 'Running tools' : 'Tool calls') :
       exploring ? (activeItem ? 'Exploring' : 'Explored') : (activeItem ? 'Running commands' : 'Ran commands');
-    summary.textContent = t(label) + ' · ' + items.length + (failed ? ' · ' + t('{count} failed', {count:failed}) : '');
+    summary.textContent = t(label);
   } else {
     summary.textContent = activeItem ? summarizeActivity(activeItem).label : completedActivitySummary(items);
   }
+  const count = activity.querySelector('.activity-summary-count');
+  count.textContent = items.length > 1
+    ? ' · ' + items.length + (failed ? ' · ' + t('{count} failed', {count:failed}) : '')
+    : '';
   const openByDefault = exploring || (!!activeItem && !commands && !tools);
   setActivityGroupOpen(activity, items.length === 1 || (savedActivityGroupExpansion(activity) ?? openByDefault));
   syncWorkedForDivider(turnId);

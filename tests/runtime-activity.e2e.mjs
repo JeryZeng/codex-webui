@@ -59,7 +59,7 @@ await page.evaluate(()=>{
   if(visibleDetails().join('|')!=='a.js, b.js|a.js, c.js'||explore.querySelectorAll('.activity-group').length!==2)
     throw new Error('A late commentary should split the compact list');
   snapshot([reads[0],reads[1],{...before,id:'separate'},reads[2],{...reads[3],status:'failed',exitCode:1}]);
-  if(!explore.querySelector('[data-item-id="rd"].error:not([hidden])')||!explore.lastElementChild.querySelector('.activity-summary-copy').textContent.includes('1 failed'))
+  if(!explore.querySelector('[data-item-id="rd"].error:not([hidden])')||!explore.lastElementChild.querySelector('.activity-summary-count').textContent.includes('2 · 1 failed'))
     throw new Error('Failed commands must stay identifiable in a collapsed group');
   const cmd=id=>({id,type:'commandExecution',command:id,status:'completed',aggregatedOutput:id,exitCode:0});
   const live = (method,item) => api.notify('item/'+method,{turnId:'live-group',item});
@@ -72,6 +72,19 @@ await page.evaluate(()=>{
   }
   const liveStream = document.querySelector('[data-turn-id="live-group"] .turn-event-stream');
   const summary = liveStream.querySelector('.activity-summary');
+  // A textContent assertion alone misses WebKit clipping the final digits.
+  function checkCount(button, expected) {
+    const count = button.querySelector('.activity-summary-count');
+    const arrow = button.querySelector('.activity-chevron');
+    button.style.maxWidth = '145px';
+    const bounds = count.getBoundingClientRect();
+    if (count.textContent.trim() !== expected || !bounds.width || count.scrollWidth > count.clientWidth ||
+        bounds.right > arrow.getBoundingClientRect().left || bounds.right > button.getBoundingClientRect().right)
+      throw new Error('Activity count is missing or clipped: ' + expected);
+    button.style.removeProperty('max-width');
+  }
+  checkCount(summary, '· 10');
+  checkCount(explore.lastElementChild.querySelector('.activity-summary'), '· 2 · 1 failed');
   if(liveStream.children.length!==1 || !summary.textContent.includes('Running commands · 10') || summary.getAttribute('aria-expanded')!=='false')
     throw new Error('Empty reasoning separated live commands or opened all their rows');
   live('completed',cmd('live9'));
@@ -80,6 +93,7 @@ await page.evaluate(()=>{
   live('completed',empty('late'));
   if(liveStream.children.length!==1 || !summary.textContent.includes('Ran commands · 11'))
     throw new Error('A late empty reasoning completion stranded separate command groups');
+  checkCount(summary, '· 11');
   summary.click();
   if(liveStream.querySelectorAll('.command-activity').length!==11 || liveStream.querySelector('[data-item-id="live10"] + .activity-output pre').textContent!=='live10')
     throw new Error('Joining command groups lost the paired output');
@@ -90,6 +104,7 @@ await page.evaluate(()=>{
   live('completed',{id:'tool2',type:'dynamicToolCall',tool:'read'});
   if(liveStream.children.length!==3 || !liveStream.lastElementChild.querySelector('.activity-summary').textContent.includes('Tool calls · 2'))
     throw new Error('Tool calls should share a group after a commentary boundary');
+  checkCount(liveStream.lastElementChild.querySelector('.activity-summary'), '· 2');
   const commands=items=>api.syncTurnSnapshot({id:'commands',status:'completed',items:items.map(cmd)});
   commands(['second','first']);
   commands(['first','second']);
