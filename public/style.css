@@ -965,6 +965,14 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
   .prompt-highlight:not([hidden])+#prompt{color:CanvasText}
 }
 
+/* Preview the drawer while dragging. Focus and inert state change on release. */
+.mobile-device .sidebar-swiping .sidebar{
+  visibility:visible;transform:translateX(var(--swipe-offset));transition:none;
+}
+.mobile-device .sidebar-swiping .sidebar-backdrop{
+  display:block;visibility:visible;opacity:var(--swipe-opacity);transition:none;pointer-events:none;
+}
+
 /* Keep the same thread list mounted as a fixed column on wide app windows. */
 html.mobile-device.mobile-wide{--sidebar-w:clamp(210px,29vw,260px)}
 .mobile-device.mobile-wide .topbar{grid-template-columns:var(--sidebar-w) minmax(0,1fr) auto}

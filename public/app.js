@@ -1,6 +1,7 @@
 import { imageButton, isImageFile, maxImageBytes, readImage, userInputParts } from './user-attachments.js';
 import { completionSound } from './completion-sound.js';
 import { composerDrafts } from './composer-drafts.js';
+import { installSidebarSwipe } from './sidebar-swipe.js';
 import { messageQueue } from './message-queue.js';
 import { questionForm, asyncQuestions, parseQuestionReply, renderQuestionReply, formatQuestionReply } from "./question-form.js";
 import { attachPromptHighlight } from "./prompt-highlight.js";
@@ -2092,6 +2093,7 @@ document.addEventListener('click',e=>{const path=e.composedPath();if(!path.inclu
 globalThis.__codexWebuiDebug={notify:onNotification,request:onServerRequest,state,browserState,navigateBrowser,renderChanges,renderAccount,renderHeader,refreshComposerPlaceholder,setProjectless,openImageViewer,openThread,loadInitial,startNewTask,openSettings,closeSettings,settingsRoutePage,selectedPermission,permissionThreadPolicy,permissionTurnPolicy,setPermissionMode,setPermissionProfiles,setPermissionVisibility,renderPermissionMenu,filterAppModels,renderModels,syncTurnSnapshot,recordTurnReview,scrollOpenedThreadToBottom};
 function boot(){
   installAdaptiveLayout();
+  installSidebarSwipe(setMobileSidebarOpen);
   syncOverlayPanelMode();
   setStatus('connecting','Connecting to Codex');
   const savedProject=localStorage.getItem('codex-webui-project');
