@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 const supported = new Set([
   "item/tool/requestUserInput", "item/commandExecution/requestApproval",
@@ -40,5 +40,45 @@ export class PendingRequests {
     write();
     this.entries.delete(id);
     return { requestId: id, threadId: request.params.threadId };
+  }
+}
+
+// Daemon and stdio JSON-RPC ids overlap. Rotate the browser id on disconnect
+// so stale cards cannot answer a new request, while keeping the notification
+// target for an identical outstanding question replayed by thread/resume.
+export class DaemonRequests extends PendingRequests {
+  private generation = 0;
+  private replay = new Map<string, string>();
+
+  private key(message: any) {
+    return createHash("sha256").update(JSON.stringify([message.method, message.params])).digest("hex");
+  }
+
+  browserId(id: RequestId) {
+    return `daemon:${this.generation}:${JSON.stringify(id)}`;
+  }
+
+  originalId(id: string): RequestId {
+    return JSON.parse(id.slice(`daemon:${this.generation}:`.length));
+  }
+
+  override add(message: any) {
+    const request = super.add(message);
+    if (!request || !this.replay.size) return request;
+    const key = this.key(request);
+    request.requestKey = this.replay.get(key) ?? request.requestKey;
+    this.replay.delete(key);
+    return request;
+  }
+
+  disconnect() {
+    const stale = this.snapshot();
+    for (const request of stale) {
+      this.replay.set(this.key(request), request.requestKey);
+      if (this.replay.size > 512) this.replay.delete(this.replay.keys().next().value!);
+    }
+    this.clear();
+    this.generation++;
+    return stale;
   }
 }

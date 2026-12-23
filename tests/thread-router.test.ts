@@ -1,0 +1,175 @@
+import { expect, test } from "bun:test";
+import { DaemonRequests, PendingRequests } from "../pending-requests";
+import { ThreadRouter } from "../thread-router";
+import { steerQueued } from "../queued-message";
+
+const resume = { threadId: "t", excludeTurns: true };
+const input = { threadId: "t", input: [{ type: "text", text: "hello" }], clientUserMessageId: "web" };
+const locked = () => { throw new Error("thread t already has an active writer"); };
+
+function fixture() {
+  const events: string[] = [], notifications: string[] = [], calls: string[] = [];
+  const state = {
+    loaded: true, busy: false, disconnected: 0, history: [] as any[],
+    local: (_method: string, _params: any): any => locked(),
+    handler: (_method: string, _params: any): any => undefined,
+  };
+  const daemon = {
+    onMessage: (_msg: any) => {}, onDisconnect: () => {}, close() {},
+    async request(method: string, params: any) {
+      calls.push(method);
+      const result = state.handler(method, params);
+      if (result) return result;
+      if (method === "thread/loaded/list") return { data: state.loaded ? ["t"] : [] };
+      if (method === "thread/resume" || method === "thread/read")
+        return { thread: { id: "t", status: { type: state.busy ? "active" : "idle" }, canAcceptDirectInput: true } };
+      if (method === "thread/turns/list") return { data: [...state.history] };
+      if (method === "thread/queue/add") return { queuedSubmission: { id: "queued", ...params } };
+      if (method === "turn/start") return { turn: { id: "direct" } };
+      throw new Error("Unexpected daemon RPC " + method);
+    },
+  };
+  const router = new ThreadRouter(async (method, params) => state.local(method, params), daemon, (event, notify) => {
+    events.push(event.method);
+    if (notify) notifications.push(event.method);
+  }, () => { state.disconnected++; });
+  const send = (method: string, params: any) => daemon.onMessage({ method, params: { threadId: "t", ...params } });
+  return { router, state, daemon, events, notifications, calls, send };
+}
+
+test("local success, unrelated errors and path overrides do not attach to a daemon", async () => {
+  const { router, state, calls } = fixture();
+  state.local = () => ({ local: true });
+  expect(await router.request("thread/resume", resume)).toEqual({ local: true });
+  state.local = () => { throw new Error("unavailable"); };
+  await expect(router.request("thread/resume", resume)).rejects.toThrow("unavailable");
+  state.local = locked;
+  await expect(router.request("thread/resume", { ...resume, path: "other" })).rejects.toThrow("writer");
+  expect(calls).toEqual([]);
+  router.close();
+});
+
+test("a standalone CLI keeps its lock and a released lock can be reacquired locally", async () => {
+  const { router, state, calls } = fixture();
+  state.loaded = false;
+  await expect(router.request("thread/resume", resume)).rejects.toThrow("writer");
+  expect(router.owns("t")).toBe(false);
+  let tries = 0;
+  state.local = () => ++tries === 1 ? locked() : { acquired: true };
+  expect(await router.request("thread/resume", resume)).toEqual({ acquired: true });
+  expect(calls).toEqual(["thread/loaded/list", "thread/loaded/list"]);
+  router.close();
+});
+
+test("stale sends attach once, only WebUI turns notify, and sidebar follows the writer", async () => {
+  const { router, state, calls, events, notifications, send } = fixture();
+  state.local = method => {
+    if (method === "turn/start") throw new Error("Thread not found");
+    if (method === "thread/list") return { data: [{ id: "t", status: { type: "notLoaded" } }] };
+    locked();
+  };
+  await router.request("turn/start", input);
+  send("turn/started", { turn: { id: "direct" } });
+  expect((await router.request("thread/list", {})).data[0].status.type).toBe("active");
+  send("item/tool/requestUserInput", { turnId: "direct" });
+  send("item/commandExecution/requestApproval", { turnId: "direct" });
+  send("turn/completed", { turn: { id: "direct", status: "failed" } });
+  send("turn/completed", { turn: { id: "direct", status: "failed" } });
+  send("turn/completed", { turn: { id: "desktop" } });
+  send("item/tool/requestUserInput", { turnId: "desktop" });
+  send("unrelated", { threadId: "another" });
+  expect(events).not.toContain("unrelated");
+  expect(notifications).toEqual(["turn/started", "item/tool/requestUserInput", "item/commandExecution/requestApproval", "turn/completed"]);
+  expect(calls.filter(x => x === "turn/start")).toHaveLength(1);
+  send("thread/closed", {});
+  expect(router.owns("t")).toBe(false);
+  router.close();
+});
+
+test("a newly busy daemon queues input and associates only its eventual turn", async () => {
+  const { router, state, send, notifications, calls } = fixture();
+  await router.request("thread/resume", resume);
+  state.busy = true;
+  expect((await router.request("turn/start", input)).queuedSubmission.clientUserMessageId).toBe("web");
+  expect(calls).not.toContain("turn/start");
+  send("turn/completed", { turn: { id: "external" } });
+  send("item/started", { turnId: "next", item: { type: "userMessage", clientId: "web" } });
+  send("item/completed", { turnId: "next", item: { type: "agentMessage", delivery: "async" } });
+  send("turn/completed", { turn: { id: "next", status: "interrupted" } });
+  expect(notifications).toEqual(["item/started", "item/completed", "turn/completed"]);
+  router.close();
+});
+
+test("reconnect restores subscriptions and missed completions without replaying writes", async () => {
+  const { router, daemon, state, notifications, calls } = fixture();
+  await router.request("thread/resume", resume);
+  await router.request("thread/queue/add", input);
+  daemon.onDisconnect();
+  state.history = [
+    { id: "desktop", status: "completed", items: [] },
+    { id: "missed", status: "completed", items: [{ type: "userMessage", clientId: "web" }] },
+  ];
+  await Bun.sleep(1150);
+  expect(state.disconnected).toBe(1);
+  expect(calls.filter(x => x === "thread/resume")).toHaveLength(2);
+  expect(calls.filter(x => x === "thread/queue/add")).toHaveLength(1);
+  expect(notifications).toEqual(["turn/completed"]);
+  router.close();
+});
+
+test("ambiguous delivery is never retried, including during a queue steer", async () => {
+  const { router, calls, state } = fixture();
+  await router.request("thread/resume", resume);
+  state.handler = method => {
+    if (method === "thread/queue/list") return { data: [{ ...input, id: "q" }] };
+    if (method === "thread/queue/delete") return { deleted: true };
+    if (method.startsWith("turn/")) throw new Error("Codex daemon connection exited");
+  };
+  await expect(router.request("turn/start", input)).rejects.toThrow("exited");
+  await expect(steerQueued(router.request, { threadId: "t", queuedSubmissionId: "q", expectedTurnId: "a" }))
+    .rejects.toThrow("before resending");
+  expect(calls.filter(x => x === "turn/start")).toHaveLength(1);
+  expect(calls).not.toContain("thread/queue/add");
+  router.close();
+});
+
+test("overlapping request IDs cannot cross processes or connections, APNs targets survive replay", () => {
+  const local = new PendingRequests(), daemon = new DaemonRequests();
+  const req = { id: 1, method: "item/tool/requestUserInput", params: { threadId: "t", turnId: "a", itemId: "q" } };
+  const own = local.add(req)!;
+  const first = daemon.add({ ...req, id: daemon.browserId(1) })!;
+  expect(own.id).not.toEqual(first.id);
+  expect(daemon.disconnect()).toEqual([first]);
+  const replay = daemon.add({ ...req, id: daemon.browserId("new") })!;
+  expect(replay.requestKey).toBe(first.requestKey);
+  expect(() => daemon.answer(first.id, first.requestKey, () => {})).toThrow("expired");
+  expect(daemon.originalId(String(replay.id))).toBe("new");
+  expect(local.has(1)).toBe(true);
+});
+
+test("an absent control socket preserves the lock error and does not pin discovery", async () => {
+  const { router, state } = fixture();
+  state.handler = () => { throw new Error("socket unavailable"); };
+  await expect(router.request("thread/resume", resume)).rejects.toThrow("active writer");
+  expect(router.owns("t")).toBe(false);
+  state.handler = () => undefined;
+  await router.request("thread/resume", resume);
+  expect(router.owns("t")).toBe(true);
+  router.close();
+});
+
+test("steering a queued WebUI message into an external turn does not claim its notifications", async () => {
+  const { router, state, notifications, send } = fixture();
+  await router.request("thread/resume", resume);
+  await router.request("thread/queue/add", input);
+  state.handler = method => {
+    if (method === "thread/queue/list") return { data: [{ ...input, id: "q" }] };
+    if (method === "thread/queue/delete") return { deleted: true };
+    if (method === "turn/steer") return { turnId: "external" };
+  };
+  await steerQueued(router.request, { threadId: "t", queuedSubmissionId: "q", expectedTurnId: "external" });
+  send("item/completed", { turnId: "external", item: { type: "userMessage", clientId: "web" } });
+  send("turn/completed", { turn: { id: "external" } });
+  expect(notifications).toEqual([]);
+  router.close();
+});

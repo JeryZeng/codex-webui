@@ -1,0 +1,275 @@
+import { randomUUID } from "node:crypto";
+import { bridgeErrorCode, THREAD_ACTIVE_WRITER, THREAD_NOT_FOUND } from "./public/bridge-errors.js";
+import type { DaemonClient } from "./daemon-client";
+
+type Rpc = (method: string, params: any) => Promise<any>;
+type Daemon = Pick<DaemonClient, "request" | "onMessage" | "onDisconnect" | "close">;
+type Route = {
+  status?: { type: string };
+  subscribed: boolean;
+  joining?: Promise<any>;
+  idle?: ReturnType<typeof setTimeout>;
+  deferred?: any[];
+  messages: Set<string>;
+  turns: Set<string>;
+};
+
+const readMethods = new Set(["thread/read", "thread/turns/list", "thread/queue/list"]);
+const routedMethods = new Set([
+  ...readMethods, "thread/queue/add",
+  "thread/queue/delete", "thread/queue/start", "turn/start", "turn/interrupt", "turn/steer",
+]);
+
+// The private stdio child owns new threads. Only join the shared daemon when
+// its loaded list confirms it already has the conflicting thread.
+export class ThreadRouter {
+  private routes = new Map<string, Route>();
+  private timer?: ReturnType<typeof setTimeout>;
+  private delay = 1000;
+  private stopped = false;
+
+  constructor(private local: Rpc, private daemon: Daemon, private emit: (message: any, notify: boolean) => void,
+              disconnect: () => void) {
+    daemon.onMessage = message => this.event(message);
+    daemon.onDisconnect = () => {
+      for (const [id, route] of this.routes) {
+        if (!route.turns.size && !route.messages.size && route.status?.type === "idle") this.forget(id, route);
+        clearTimeout(route.idle);
+        route.subscribed = false;
+        route.deferred = undefined;
+      }
+      disconnect();
+      this.retry();
+    };
+  }
+
+  owns(id: string) { return this.routes.has(id); }
+
+  private forget(id: string, route: Route) {
+    clearTimeout(route.idle);
+    if (this.routes.get(id) === route) this.routes.delete(id);
+  }
+
+  // An idle WebUI subscription must not keep the daemon's writer alive forever.
+  private releaseWhenIdle(id: string, route: Route) {
+    clearTimeout(route.idle);
+    if (route.status?.type !== "idle" || route.turns.size || route.messages.size) return;
+    route.idle = setTimeout(() => {
+      if (!route.subscribed || this.routes.get(id) !== route) return;
+      this.forget(id, route);
+      void this.daemon.request("thread/unsubscribe", { threadId: id }).catch(() => {});
+    }, 60000);
+    route.idle.unref();
+  }
+
+  private retry() {
+    if (this.stopped || this.timer || !this.routes.size) return;
+    this.timer = setTimeout(async () => {
+      this.timer = undefined;
+      const results = await Promise.allSettled([...this.routes].map(([id, route]) =>
+        route.subscribed ? null : this.join(id, route)));
+      if (results.some(r => r.status === "rejected")) {
+        this.delay = Math.min(30000, this.delay * 2);
+        this.retry();
+      } else this.delay = 1000;
+    }, this.delay);
+    this.timer.unref();
+  }
+
+  private async loaded(threadId: string) {
+    let cursor;
+    do {
+      const page = await this.daemon.request("thread/loaded/list", { cursor, limit: 100 });
+      if (page.data.includes(threadId)) return true;
+      cursor = page.nextCursor;
+    } while (cursor);
+    return false;
+  }
+
+  private event(message: any, replay = false) {
+    const { method, params: p = {} } = message;
+    const id = p.threadId ?? p.thread?.id;
+    const route = this.routes.get(id);
+    if (!route) return; // Never relay global events or other users' threads.
+    // Replayed approvals can arrive before the queue history that identifies
+    // their originating client. Resolve ownership before delivering them.
+    if (!replay && route.deferred) {
+      route.deferred.push(message);
+      return;
+    }
+    const turnId = p.turnId ?? p.turn?.id;
+    if (method === "thread/status/changed") route.status = p.status;
+    if (method === "turn/started") route.status = { type: "active" };
+    // A queue submission gets a turn id only when the daemon drains it.
+    const user = p.item?.type === "userMessage" ? p.item : p.turn?.items?.find((i: any) => i.type === "userMessage");
+    if (turnId && user?.clientId && route.messages.delete(user.clientId)) route.turns.add(turnId);
+    const notify = route.turns.has(turnId);
+    if (method === "turn/completed") {
+      route.status = { type: "idle" };
+      route.turns.delete(turnId);
+    }
+    if (method === "thread/closed") this.forget(id, route);
+    else if (method === "thread/status/changed" || method === "turn/completed" || method === "turn/started")
+      this.releaseWhenIdle(id, route);
+    this.emit(message, notify);
+  }
+
+  private async recover(threadId: string, route: Route) {
+    if (!route.turns.size && !route.messages.size) return;
+    const page = await this.daemon.request("thread/turns/list", {
+      threadId, limit: 20, itemsView: "full", sortDirection: "desc",
+    });
+    for (const turn of page.data.reverse()) {
+      const user = turn.items?.find((i: any) => i.type === "userMessage");
+      if (user?.clientId && route.messages.delete(user.clientId)) route.turns.add(turn.id);
+      if (!route.turns.has(turn.id)) continue;
+      for (const item of turn.items || []) {
+        if (item.type === "agentMessage") this.event({ method: "item/completed", params: { threadId, turnId: turn.id, item } }, true);
+      }
+      if (["completed", "interrupted", "failed"].includes(turn.status))
+        this.event({ method: "turn/completed", params: { threadId, turn } }, true);
+    }
+  }
+
+  private join(threadId: string, route: Route) {
+    if (route.joining) return route.joining;
+    clearTimeout(route.idle);
+    route.joining = (async () => {
+      if (!await this.loaded(threadId)) {
+        await this.recover(threadId, route);
+        this.forget(threadId, route);
+        return null;
+      }
+      const restoring = !route.subscribed && (route.turns.size || route.messages.size);
+      if (restoring) route.deferred = [];
+      const result = await this.daemon.request("thread/resume", { threadId, excludeTurns: true });
+      if (result.thread?.id !== threadId || result.thread.canAcceptDirectInput === false)
+        throw new Error("Codex daemon cannot accept input for this thread");
+      if (restoring) await this.recover(threadId, route);
+      route.status = result.thread.status;
+      route.subscribed = true;
+      this.releaseWhenIdle(threadId, route);
+      return result;
+    })().finally(() => {
+      route.joining = undefined;
+      const deferred = route.deferred;
+      route.deferred = undefined;
+      for (const message of deferred || []) this.event(message);
+    });
+    return route.joining;
+  }
+
+  private async resume(params: any) {
+    const id = params.threadId;
+    const current = this.routes.get(id);
+    if (current) {
+      try {
+        const joined = await this.join(id, current);
+        if (joined) return joined;
+      } catch {
+        // A stopped daemon may have dropped its lock. Only retry the resume.
+        const result = await this.local("thread/resume", params);
+        this.forget(id, current);
+        return result;
+      }
+    }
+    try { return await this.local("thread/resume", params); }
+    catch (error) {
+      if (bridgeErrorCode(error) !== THREAD_ACTIVE_WRITER || process.platform === "win32" ||
+          process.env.CODEX_WEBUI_DAEMON === "false") throw error;
+      let route = this.routes.get(id);
+      if (!route) {
+        route = { subscribed: false, messages: new Set(), turns: new Set() };
+        this.routes.set(id, route);
+      }
+      try {
+        const joined = await this.join(id, route);
+        if (joined) return joined;
+      } catch {
+        if (this.routes.get(id) === route && !route.subscribed) this.routes.delete(id);
+      }
+      // The previous writer might have released the lock during discovery.
+      return this.local("thread/resume", params);
+    }
+  }
+
+  private async remote(route: Route, method: string, params: any) {
+    if (method === "turn/steer") route.messages.delete(params.clientUserMessageId);
+    if (method === "turn/start") {
+      clearTimeout(route.idle);
+      const { thread } = await this.daemon.request("thread/read", { threadId: params.threadId, includeTurns: false });
+      route.status = thread.status;
+    }
+    const submission = method === "turn/start" || method === "thread/queue/add";
+    if (submission) {
+      const clientUserMessageId = params.clientUserMessageId || randomUUID();
+      if (method === "turn/start" && route.status?.type === "active") {
+        method = "thread/queue/add";
+        params = { threadId: params.threadId, input: params.input };
+      }
+      params = { ...params, clientUserMessageId };
+      clearTimeout(route.idle);
+      route.messages.add(clientUserMessageId);
+    }
+    try {
+      const result = await this.daemon.request(method, params);
+      if (method === "turn/start" && result.turn?.id && route.messages.delete(params.clientUserMessageId))
+        route.turns.add(result.turn.id);
+      if (method === "thread/read") route.status = result.thread.status;
+      return result;
+    } catch (error) {
+      // Unknown delivery after a transport failure. Never replay a write.
+      if (submission && !/timed out|exited/i.test(String(error))) {
+        route.messages.delete(params.clientUserMessageId);
+        this.releaseWhenIdle(params.threadId, route);
+      }
+      throw error;
+    }
+  }
+
+  request: Rpc = async (method, params) => {
+    const id = params.threadId;
+    if (method === "thread/resume" && typeof id === "string" && id &&
+        params.excludeTurns === true && Object.keys(params).every(k => k === "threadId" || k === "excludeTurns"))
+      return this.resume(params);
+    if (id && routedMethods.has(method)) {
+      const route = this.routes.get(id);
+      const submitting = method === "turn/start" || method === "thread/queue/add";
+      if (route) {
+        if (route.subscribed) return this.remote(route, method, params);
+        // History is readable from disk while the shared socket reconnects.
+        if (readMethods.has(method)) return this.local(method, params);
+        if (submitting) await this.resume({ threadId: id, excludeTurns: true });
+        else await this.join(id, route);
+        if (this.routes.get(id) === route) return this.remote(route, method, params);
+      }
+      if (submitting) {
+        try { return await this.local(method, params); }
+        catch (error) {
+          if (![THREAD_NOT_FOUND, THREAD_ACTIVE_WRITER].includes(bridgeErrorCode(error))) throw error;
+          await this.resume({ threadId: id, excludeTurns: true });
+          const owner = this.routes.get(id);
+          if (owner) return this.remote(owner, method, params);
+        }
+      }
+    }
+    const result = await this.local(method, params);
+    if (method === "thread/list") {
+      for (const thread of result.data || []) {
+        const route = this.routes.get(thread.id);
+        if (route?.subscribed && route.status) {
+          thread.status = route.status;
+          thread.canAcceptDirectInput = true;
+        }
+      }
+    }
+    return result;
+  };
+
+  close() {
+    this.stopped = true;
+    clearTimeout(this.timer);
+    for (const route of this.routes.values()) clearTimeout(route.idle);
+    this.daemon.close();
+  }
+}

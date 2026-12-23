@@ -128,11 +128,18 @@ bun run start
 | `CODEX_WEBUI_PASSWORD` | 未设置 | 可选的局域网浏览器登录密码；设置后跳过首次初始化页 |
 | `CODEX_WEBUI_AUTH_STORE` | `$CODEX_HOME/codex-webui-auth.json` | 首次初始化生成的加盐密码凭据文件 |
 | `CODEX_WEBUI_ACCESS_TOKEN` | 未设置 | Basic/Bearer 客户端兼容密钥；未配置密码时也可用于浏览器登录，用户名为 `codex` |
+| `CODEX_WEBUI_DAEMON` | 自动 | 设为 `false` 可禁止接入同一用户的本机 Codex 守护进程 |
 | `CODEX_WEBUI_CWD` | 仓库目录 | Codex 初始工作目录 |
 | `CODEX_WEBUI_REVIEW_ROOT` | 与 `CODEX_WEBUI_CWD` 相同 | 允许 Undo/Reapply 的精确 Git 根目录 |
 | `CODEX_HOME` | `~/.codex` | 包含 `auth.json` 的 Codex 状态目录 |
 | `CODEX_AUTH_PATH` | `$CODEX_HOME/auth.json` | 可选的 Codex 认证文件精确路径 |
 | `PLAYWRIGHT_EXECUTABLE_PATH` | 自动检测 | 浏览器测试可选的 Chrome/Edge 路径 |
+
+## 在其他客户端已打开的对话中发送消息
+
+WebUI 优先使用自己的 Codex 进程。遇到写锁冲突时，它会通过同一 `CODEX_HOME` 下的 Unix 套接字检查本机守护进程。如果守护进程已加载该对话，WebUI 会接入现有对话，空闲时直接发送，忙时默认排队。其他独立 CLI 持有的写锁仍需由原客户端释放。WebUI 不会删除锁或终止进程。
+
+共享对话中的审批和提问可在 WebUI 回复。远程推送和完成提示只针对 WebUI 发起的任务，包括排队后开始的任务。连接中断后，服务会自动重连并检查最近 20 轮，补发遗漏的任务结果。任务归属保存在 WebUI 服务内存中，重启服务会清空这些记录。发送中断且结果未知时，请先检查历史和队列再决定是否重发。
 
 ## 安全模型
 

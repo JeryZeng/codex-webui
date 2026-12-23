@@ -1,3 +1,5 @@
+import { DaemonClient } from "./daemon-client";
+import { ThreadRouter } from "./thread-router";
 import { steerQueued } from "./queued-message";
 import { createHash } from "node:crypto";
 import { statSync, createReadStream, existsSync, readFileSync } from "node:fs";
@@ -19,7 +21,7 @@ import { resolveLocalFile, resolvePreviewAsset } from "./file-service.js";
 import { resolveLocalImage } from "./image-service.js";
 import { createSidebarProjects } from "./sidebar-projects.js";
 import { LiveSessionStore } from "./live-session-service.js";
-import { PendingRequests } from "./pending-requests";
+import { DaemonRequests, PendingRequests } from "./pending-requests";
 import { loadAPNs } from "./apns-service";
 import {
   createPasswordSession,
@@ -88,6 +90,19 @@ function rememberPreview(cache: Map<string, string>, id: string, value: unknown)
 }
 const threadPaths = new Map<string, string>();
 let codexSessionsRoot = resolve(homeDir, ".codex", "sessions");
+const daemon = new DaemonClient(() => resolve(codexSessionsRoot, ".."));
+const daemonRequests = new DaemonRequests();
+const requestSnapshot = () => [...requests.snapshot(), ...daemonRequests.snapshot()];
+const router = new ThreadRouter(request, daemon, (message, notify) => {
+  if (message.id !== undefined) message.id = daemonRequests.browserId(message.id);
+  if (message.method === "serverRequest/resolved") message.params.requestId = daemonRequests.browserId(message.params.requestId);
+  handleCodex(message, daemonRequests, notify);
+}, () => {
+  for (const { id, params } of daemonRequests.disconnect()) {
+    broadcast({ type: "codex/notification", payload: { method: "serverRequest/resolved",
+      params: { threadId: params.threadId, requestId: id } } });
+  }
+});
 let seq = 1;
 let codex: ChildProcessWithoutNullStreams | null = null;
 let stdoutBuffer = "";
@@ -191,10 +206,10 @@ async function initialize() {
   if (typeof result?.codexHome === "string") codexSessionsRoot = resolve(result.codexHome, "sessions");
   sidebarProjects.invalidate();
   connected = true;
-  broadcast({ type: "bridge/status", status: "connected", requests: requests.snapshot(), info: result });
+  broadcast({ type: "bridge/status", status: "connected", requests: requestSnapshot(), info: result });
 }
 
-function handleCodex(message: any) {
+function handleCodex(message: any, source = requests, notify = true) {
   if (message.id !== undefined && ("result" in message || "error" in message)) {
     const item = pending.get(Number(message.id));
     if (item) {
@@ -205,25 +220,25 @@ function handleCodex(message: any) {
     }
   }
   if (message.id !== undefined && message.method) {
-    const request = requests.add(message);
-    if (request) {
+    const request = source.add(message);
+    if (request && notify) {
       void apns?.requested(request, threadNames.get(request.params.threadId))
         .catch(() => console.error("[APNs] Request notification failed"));
     }
-    if (request || !requests.has(message.id)) {
+    if (request || !source.has(message.id)) {
       broadcast({ type: "codex/request", payload: request || message });
     }
     return;
   }
   if (message.method) {
     const p = message.params || {};
-    if (message.method === "serverRequest/resolved") requests.resolve(p.requestId, p.threadId);
-    if (message.method === "thread/closed") requests.end(p.threadId);
+    if (message.method === "serverRequest/resolved") source.resolve(p.requestId, p.threadId);
+    if (message.method === "thread/closed") source.end(p.threadId);
     if (message.method === "thread/started") rememberPreview(threadNames, p.thread?.id, p.thread?.name);
     if (message.method === "thread/name/updated") rememberPreview(threadNames, p.threadId, p.threadName ?? p.name ?? "");
     if (message.method === "item/completed" && p.item?.type === "agentMessage") {
       if (p.item.delivery === "async" && p.item.id && p.item.questions?.length) {
-        void apns?.requested({
+        if (notify) void apns?.requested({
           method: "item/tool/requestUserInput", requestKey: "async:" + p.item.id,
           params: { threadId: p.threadId, turnId: p.turnId,
             questions: p.item.questions.map((q: any) => ({ question: q.title, isSecret: q.isSecret })) },
@@ -238,9 +253,10 @@ function handleCodex(message: any) {
       recordFileChangeDiff({ ...message.params, changes: message.params.item.changes });
     }
     if (message.method === "turn/completed") {
-      void notifyNtfyTurnCompleted(message.params || {});
-      requests.end(p.threadId, p.turn?.id);
-      void apns?.completed(p, threadNames.get(p.threadId), turnSummaries.get(p.turn?.id))
+      if (notify) void notifyNtfyTurnCompleted(p);
+      else p.webuiNotify = false;
+      source.end(p.threadId, p.turn?.id);
+      if (notify) void apns?.completed(p, threadNames.get(p.threadId), turnSummaries.get(p.turn?.id))
         .catch(() => console.error("[APNs] Notification failed"));
       turnSummaries.delete(p.turn?.id);
     }
@@ -292,6 +308,7 @@ function recordThreadPathsFromRpc(result: any) {
 
 async function readLiveThread(threadId: unknown) {
   if (typeof threadId !== "string" || !threadId) throw new Error("Invalid thread id");
+  if (router.owns(threadId)) return { active: false, turn: null, lastEventAt: null };
   let path = threadPaths.get(threadId);
   if (!path) {
     const result = await request("thread/read", { threadId, includeTurns: false });
@@ -317,10 +334,10 @@ async function dispatchBrowserMessage(message: any) {
     try {
       if (!isAllowedBrowserRpcMethod(message.method)) throw new Error("RPC method is not available to browser clients");
       const params = message.params || {};
-      if (message.method === "host/queue/steer") return { type: "rpc/result", id, result: await steerQueued(request, params) };
+      if (message.method === "host/queue/steer") return { type: "rpc/result", id, result: await steerQueued(router.request, params) };
       const result = message.method === "host/thread/live"
         ? await readLiveThread(params.threadId)
-        : await request(message.method, params);
+        : await router.request(message.method, params);
       if (message.method === "thread/list" && Array.isArray(result.data)) {
         result.data = await sidebarProjects.group(result.data, resolve(codexSessionsRoot, ".."));
       } else if ((message.method === "thread/start" || message.method === "thread/read") && result.thread) {
@@ -335,7 +352,9 @@ async function dispatchBrowserMessage(message: any) {
   }
   if (message?.type === "codex/response" || message?.type === "codex/error") {
     const reply = message.type === "codex/error" ? { error: message.error } : { result: message.result };
-    const params = requests.answer(message.requestId, message.requestKey, () => {
+    const source = daemonRequests.has(message.requestId) ? daemonRequests : requests;
+    const params = source.answer(message.requestId, message.requestKey, () => {
+      if (source === daemonRequests) return daemon.send({ id: daemonRequests.originalId(message.requestId), ...reply });
       if (!connected || !codex?.stdin.writable) throw new Error("Codex is disconnected");
       sendRaw({ id: message.requestId, ...reply });
     });
@@ -609,7 +628,7 @@ const server = createServer(async (req, res) => {
     res.flushHeaders?.();
     res.write("retry: 1000\n\n");
     sseClients.add(res);
-    res.write(`data: ${JSON.stringify({ type: "bridge/status", status: connected ? "connected" : "connecting", requests: requests.snapshot() })}\n\n`);
+    res.write(`data: ${JSON.stringify({ type: "bridge/status", status: connected ? "connected" : "connecting", requests: requestSnapshot() })}\n\n`);
     req.on("close", () => sseClients.delete(res));
     return;
   }
@@ -933,7 +952,7 @@ server.on("upgrade", (req, socket, head) => {
 });
 wss.on("connection", (client) => {
   clients.add(client);
-  client.send(JSON.stringify({ type: "bridge/status", status: connected ? "connected" : "connecting", requests: requests.snapshot() }));
+  client.send(JSON.stringify({ type: "bridge/status", status: connected ? "connected" : "connecting", requests: requestSnapshot() }));
   client.on("message", (raw) => {
     try { handleClient(client, JSON.parse(String(raw))); }
     catch (error) { client.send(JSON.stringify({ type: "rpc/error", error: String(error) })); }
@@ -1004,6 +1023,7 @@ server.listen(port, host, () => {
 function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
+  router.close();
   connected = false;
   if (restartTimer) clearTimeout(restartTimer);
   restartTimer = null;

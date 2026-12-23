@@ -134,11 +134,18 @@ bun run start
 | `CODEX_WEBUI_PASSWORD` | unset | Optional browser login password for LAN access; bypasses first-run setup |
 | `CODEX_WEBUI_AUTH_STORE` | `$CODEX_HOME/codex-webui-auth.json` | Salted managed password credential created by first-run setup |
 | `CODEX_WEBUI_ACCESS_TOKEN` | unset | Compatibility secret for Basic/Bearer clients and browser login when no password is configured; username `codex` |
+| `CODEX_WEBUI_DAEMON` | auto | Set to `false` to disable joining the same user's local Codex daemon |
 | `CODEX_WEBUI_CWD` | repository directory | Initial Codex working directory |
 | `CODEX_WEBUI_REVIEW_ROOT` | `CODEX_WEBUI_CWD` | Exact Git root allowed for Undo/Reapply |
 | `CODEX_HOME` | `~/.codex` | Codex state directory containing `auth.json` |
 | `CODEX_AUTH_PATH` | `$CODEX_HOME/auth.json` | Optional explicit Codex authentication file path |
 | `PLAYWRIGHT_EXECUTABLE_PATH` | auto-detected | Optional Chrome/Edge path for browser tests |
+
+## Sending to a thread open in another client
+
+WebUI tries its own Codex process first. On a writer conflict, it checks the local daemon over the Unix socket under the same `CODEX_HOME`. If the daemon already has that thread loaded, WebUI joins it and sends directly when idle or queues the message when busy. A standalone CLI still needs to release its own lock. WebUI never deletes locks or terminates the other process.
+
+You can answer approvals and questions in a shared thread. Push notifications and completion alerts cover only turns started from WebUI, including queued submissions. After a daemon disconnect, WebUI reconnects and checks the latest 20 turns for missed results. Ownership records live in memory and reset on a WebUI service restart. If delivery is uncertain, check the conversation and queue before resending.
 
 ## Security model
 

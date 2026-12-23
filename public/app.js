@@ -288,7 +288,7 @@ async function setTaskNotifyEnabled(enabled) {
   if (enabled && window.Notification?.permission === 'denied') toast(t('Browser notifications are blocked'));
 }
 function maybeNotifyTaskCompleted(p) {
-  if (!taskNotifyEnabled()) return;
+  if (p.webuiNotify === false || !taskNotifyEnabled()) return;
   if (document.hasFocus() && !document.hidden && !window.webkit?.messageHandlers?.mobile) {
     playCompletion(p.turn);
     return;
@@ -1579,9 +1579,15 @@ async function submitPrompt(event) {
     }
     optimisticId = 'local-' + clientUserMessageId;
     upsertItem({id:optimisticId, type:'userMessage', content:parts, startedAtMs:Date.now()}, 'optimistic');
-    await rpc('turn/start', {threadId:state.active.id, clientUserMessageId, input:parts, model:state.selectedModel,
+    const sent = await rpc('turn/start', {threadId:state.active.id, clientUserMessageId, input:parts, model:state.selectedModel,
       effort:$('#effortSelect').value, cwd:state.active.cwd, ...permissionTurnPolicy(state.active.cwd)});
     draft.accepted();
+    if (sent?.queuedSubmission && !originChanged()) {
+      state.items.get(optimisticId)?.remove();
+      state.items.delete(optimisticId);
+      queue.refresh();
+      scheduleActiveThreadSync(0);
+    }
   } catch (error) {
     if (originChanged()) return;
     if (optimisticId) {
