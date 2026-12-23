@@ -90,7 +90,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         tabController.setViewControllers([codex, settings], animated: false)
         #if compiler(>=6.4)
         if #available(iOS 27.0, *) {
-            // UIKit chooses the compact tab bar again when the inner display closes.
+            // Keep system icons so UIKit can stack both tabs along the outer display edge.
             tabController.mode = .tabSidebar
             tabController.sidebar.preferredPlacement = .sidebar
         }
