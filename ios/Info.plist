@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>NSAppTransportSecurity</key>
+    <dict><key>NSAllowsLocalNetworking</key><true/></dict>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>连接你配置的局域网 SSH 服务器以打开 Codex WebUI。</string>
+    <key>NSCameraUsageDescription</key>
+    <string>拍照并将图片添加到当前会话。</string>
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>选择要添加到当前会话的图片。</string>
+</dict></plist>

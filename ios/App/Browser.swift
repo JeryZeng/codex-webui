@@ -1,0 +1,284 @@
+import UIKit
+import WebKit
+import WebUITunnel
+import UserNotifications
+
+extension UIView {
+    func fill(with child: UIView) {
+        addSubview(child)
+        child.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            child.topAnchor.constraint(equalTo: topAnchor), child.bottomAnchor.constraint(equalTo: bottomAnchor),
+            child.leadingAnchor.constraint(equalTo: leadingAnchor), child.trailingAnchor.constraint(equalTo: trailingAnchor)
+        ])
+    }
+}
+
+final class FailureView: UIView {
+    func show(_ message: String, title: String = "页面加载失败",
+              button: String = "重新加载", retry: @escaping () -> Void) {
+        subviews.forEach { $0.removeFromSuperview() }
+        backgroundColor = .systemBackground
+        var config = UIContentUnavailableConfiguration.empty()
+        config.image = UIImage(systemName: "network.slash")
+        config.text = title
+        config.secondaryText = message
+        config.button = .borderedProminent()
+        config.button.title = button
+        config.buttonProperties.primaryAction = UIAction { _ in retry() }
+        fill(with: UIContentUnavailableView(configuration: config))
+        isHidden = false
+    }
+}
+
+private final class MessageHandler: NSObject, WKScriptMessageHandler {
+    weak var browser: Browser?
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage) { browser?.receive(message) }
+}
+
+final class Browser: UIViewController, WKUIDelegate, WKNavigationDelegate {
+    private let session: WebSession
+    private let startURL: URL
+    private let home: Bool
+    private let trusted: Bool
+    private let web: WKWebView
+    private let failure = FailureView()
+    private let progress = UIProgressView(progressViewStyle: .bar)
+    private var observation: NSKeyValueObservation?
+    private var first = true
+    private var recentAlerts = [String]()
+    private(set) var activeThread: String?
+    private(set) var ready = false
+    private var routing = false
+    var onReady: (() -> Void)?
+    var reconnect: (() -> Void)?
+
+    init(session: WebSession, url: URL, isHome: Bool = false) {
+        self.session = session
+        startURL = url
+        home = isHome
+        trusted = session.owns(url)
+        let config = WKWebViewConfiguration()
+        config.ignoresViewportScaleLimits = false
+        config.websiteDataStore = trusted ? session.store : .nonPersistent()
+        config.allowsInlineMediaPlayback = true
+        let handler = MessageHandler()
+        if trusted, let script = Bundle.main.url(forResource: "Bridge", withExtension: "js"),
+           let source = try? String(contentsOf: script, encoding: .utf8) {
+            config.userContentController.add(handler, name: "mobile")
+            let enabled = UserDefaults.standard.bool(forKey: "completionAlerts")
+            config.userContentController.addUserScript(WKUserScript(source: "window.codexMobileAlerts=\(enabled);\n" + source, injectionTime: .atDocumentStart,
+                                                                    forMainFrameOnly: true))
+        }
+        web = WKWebView(frame: .zero, configuration: config)
+        super.init(nibName: nil, bundle: nil)
+        handler.browser = self
+        hidesBottomBarWhenPushed = !home
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func buildMenu(with builder: UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        guard home, trusted, builder.system == .context, let page = web.url, session.owns(page) else { return }
+        // WebKit owns the selection. Only pass an opaque selection ID across the bridge.
+        let quote = UIDeferredMenuElement.uncached { [weak self] completion in
+            guard let self else { completion([]); return }
+            self.web.evaluateJavaScript("window.codexSelection?.prepare()") { [weak self] value, _ in
+                guard let self, let id = value as? String else { completion([]); return }
+                let action = UIAction(title: "引用到输入框", image: UIImage(systemName: "text.quote")) { [weak self] _ in
+                    guard let self, self.web.url == page, self.navigationController?.topViewController === self else { return }
+                    self.web.callAsyncJavaScript("return window.codexSelection?.insert(id)",
+                                                arguments: ["id": id], in: nil, in: .page, completionHandler: nil)
+                }
+                completion([action])
+            }
+        }
+        let menu = UIMenu(options: .displayInline, children: [quote])
+        builder.insertChild(menu, atStartOfMenu: .root)
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        web.uiDelegate = self
+        web.navigationDelegate = self
+        web.scrollView.contentInsetAdjustmentBehavior = .never
+        web.scrollView.keyboardDismissMode = .interactive
+        if trusted {
+            web.scrollView.bounces = false
+            web.scrollView.pinchGestureRecognizer?.isEnabled = false
+        }
+        let bounds = view.safeAreaLayoutGuide
+        web.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(web)
+        let bottom = web.bottomAnchor.constraint(equalTo: bounds.bottomAnchor)
+        bottom.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            web.leadingAnchor.constraint(equalTo: bounds.leadingAnchor),
+            web.trailingAnchor.constraint(equalTo: bounds.trailingAnchor),
+            web.topAnchor.constraint(equalTo: bounds.topAnchor), bottom,
+            web.bottomAnchor.constraint(lessThanOrEqualTo: view.keyboardLayoutGuide.topAnchor)
+        ])
+        progress.progressTintColor = .codexBlue
+        progress.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(progress)
+        NSLayoutConstraint.activate([progress.topAnchor.constraint(equalTo: web.topAnchor),
+                                     progress.leadingAnchor.constraint(equalTo: web.leadingAnchor),
+                                     progress.trailingAnchor.constraint(equalTo: web.trailingAnchor)])
+        view.fill(with: failure)
+        observation = web.observe(\.estimatedProgress, options: [.new]) { [weak self] page, _ in
+            self?.progress.progress = Float(page.estimatedProgress)
+            self?.progress.isHidden = page.estimatedProgress >= 1
+        }
+        navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .refresh, primaryAction: UIAction { [weak self] _ in
+            self?.reload()
+        })
+        reload()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        navigationController?.setNavigationBarHidden(home, animated: animated)
+        updateAlerts()
+    }
+
+    private func updateAlerts() {
+        guard trusted, let url = web.url, session.owns(url) else { return }
+        let enabled = UserDefaults.standard.bool(forKey: "completionAlerts")
+        web.evaluateJavaScript("window.codexMobileAlerts=\(enabled)")
+    }
+
+    func open(_ target: PushDestination) {
+        guard home, trusted, ready, !routing, session.tunnel.isActive,
+              let page = web.url, session.owns(page) else { return }
+        routing = true
+        web.callAsyncJavaScript("return await window.codexMobileOpen(target)",
+                                arguments: ["target": target.fields], in: nil, in: .page) { [weak self] result in
+            guard let self else { return }
+            self.routing = false
+            if case .success(let value) = result, value as? Bool == true {
+                Push.shared.handled(target.id)
+            }
+            if Push.shared.destination?.id != target.id { self.onReady?() }
+        }
+    }
+
+    private func reload() {
+        ready = false
+        if trusted && !session.tunnel.isActive { reconnect?(); return }
+        failure.isHidden = true
+        first = true
+        web.load(URLRequest(url: startURL))
+    }
+
+    private func fail(_ message: String) {
+        ready = false
+        progress.isHidden = true
+        failure.show(message) { [weak self] in self?.reload() }
+    }
+
+    private func route(_ url: URL) {
+        guard navigationController?.topViewController === self, let nav = navigationController else { return }
+        if session.owns(url) {
+            if url.path == "/" || url.path == "/index.html" || url.path.isEmpty {
+                nav.popToRootViewController(animated: true)
+                return
+            }
+            guard trusted else { return }
+            if let file = RemoteFile(url: url, session: session) {
+                nav.pushViewController(FileViewer(file, session: session), animated: true)
+                return
+            }
+            guard url.path == "/settings" || url.path.hasPrefix("/settings/") else { return }
+        } else if !["http", "https"].contains(url.scheme) { return }
+        let next = Browser(session: session, url: url)
+        next.reconnect = reconnect
+        nav.pushViewController(next, animated: true)
+    }
+
+    fileprivate func receive(_ message: WKScriptMessage) {
+        guard trusted, message.frameInfo.isMainFrame, message.webView === web,
+              let page = message.frameInfo.request.url, session.owns(page),
+              let body = message.body as? [String: Any], let kind = body["kind"] as? String else { return }
+        if home, kind == "active" || kind == "ready" || kind == "offline" {
+            activeThread = body["threadId"] as? String
+            if kind == "offline" { ready = false }
+            if kind == "ready" { ready = true; onReady?() }
+            return
+        }
+        if kind == "home" { route(session.origin); return }
+        if kind == "completion", home, session.tunnel.isActive, !Push.shared.registered,
+           UserDefaults.standard.bool(forKey: "completionAlerts"),
+           let tag = body["tag"] as? String, tag.hasPrefix("codex-turn-"),
+           tag.utf8.count <= 107, !recentAlerts.contains(tag) {
+            let prefs = Push.shared.preferences
+            let status = body["status"] as? String
+            guard status == "failed" ? prefs.failed : (status == "interrupted" ? prefs.interrupted : prefs.completed) else { return }
+            recentAlerts.append(tag)
+            if recentAlerts.count > 64 { recentAlerts.removeFirst() }
+            let content = UNMutableNotificationContent()
+            if let thread = body["threadId"] as? String {
+                content.userInfo = ["threadId": thread, "turnId": String(tag.dropFirst("codex-turn-".count))]
+            }
+            content.title = "Codex Mobile"
+            content.body = "有一项任务已结束。"
+            content.sound = .default
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: tag, content: content, trigger: nil))
+            return
+        }
+        guard let address = body["url"] as? String, let url = URL(string: address), session.owns(url) else { return }
+        if kind == "file", let file = RemoteFile(url: url, session: session,
+            start: body["start"] as? Int ?? 0, end: body["end"] as? Int ?? 0) {
+            navigationController?.pushViewController(FileViewer(file, session: session), animated: true)
+        } else if kind == "page" { route(url) }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler respond: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let url = action.request.url else { respond(.cancel); return }
+        if action.targetFrame?.isMainFrame == false { respond(.allow); return }
+        if action.targetFrame == nil { respond(.cancel); route(url); return }
+        if first && url == startURL {
+            first = false
+            respond(.allow)
+            return
+        }
+        let anchor = url.fragment != nil && url.absoluteString.split(separator: "#").first ==
+            web.url?.absoluteString.split(separator: "#").first
+        if anchor || action.navigationType == .reload { respond(.allow); return }
+        if session.owns(url) || trusted || action.navigationType == .linkActivated {
+            respond(.cancel)
+            route(url)
+            return
+        }
+        respond(["http", "https"].contains(url.scheme) ? .allow : .cancel)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler respond: @escaping (WKNavigationResponsePolicy) -> Void) {
+        guard response.isForMainFrame, let http = response.response as? HTTPURLResponse else { respond(.allow); return }
+        if http.statusCode >= 400 {
+            respond(.cancel)
+            fail("服务器返回 HTTP \(http.statusCode)")
+        } else if trusted, let url = http.url, !session.owns(url) {
+            respond(.cancel)
+            route(url)
+        } else { respond(.allow) }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if trusted { webView.scrollView.pinchGestureRecognizer?.isEnabled = false }
+        updateAlerts()
+        title = trusted ? "Codex" : webView.title
+        progress.isHidden = true
+    }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        if (error as NSError).code != NSURLErrorCancelled { fail(error.localizedDescription) }
+    }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if (error as NSError).code != NSURLErrorCancelled { fail(error.localizedDescription) }
+    }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { fail("网页进程已停止，请重新加载。") }
+}

@@ -1,0 +1,65 @@
+name: Codex Mobile SDK 27
+on:
+  push:
+    branches: [ios/sdk27-duo]
+    paths: ['ios/**', '.github/workflows/ios27.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [device, duo]
+    runs-on: xcode-27
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Select Xcode
+        run: |
+          for version in 27.2 27.1; do
+            path="/Applications/Xcode_$version.app/Contents/Developer"
+            if test -d "$path"; then export DEVELOPER_DIR="$path"; break; fi
+          done
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version | grep -E '^27\.[1-9]'
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+      - name: Build unsigned iPhone app
+        if: matrix.target == 'device'
+        run: |
+          xcodebuild -quiet -project ios/CodexMobile.xcodeproj -scheme CodexMobile \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/device" -onlyUsePackageVersionsFromResolvedFile \
+            CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="$(TZ=Asia/Shanghai date +%y%m%d.%H%M)" build
+          app="$RUNNER_TEMP/device/Build/Products/Release-iphoneos/CodexMobile.app"
+          plutil -extract DTSDKName raw "$app/Info.plist" | grep -E '^iphoneos27\.[1-9]'
+          test "$(plutil -extract MinimumOSVersion raw "$app/Info.plist")" = 17.0
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/CodexMobile-unsigned.zip"
+          shasum -a 256 "$RUNNER_TEMP/CodexMobile-unsigned.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: matrix.target == 'device'
+        with:
+          name: CodexMobile-unsigned
+          path: ${{ runner.temp }}/CodexMobile-unsigned.zip
+          if-no-files-found: error
+          retention-days: 2
+      - name: Launch on iPhone Duo
+        if: matrix.target == 'duo'
+        run: |
+          xcrun simctl list devices available | grep Duo
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for runtime in sorted(devices, reverse=True)
+              if ".iOS-27-" in runtime for d in devices[runtime] if "iPhone Duo" in d["name"]))')
+          xcrun simctl boot "$device"
+          xcodebuild -quiet -project ios/CodexMobile.xcodeproj -scheme CodexMobile \
+            -configuration Debug -destination "platform=iOS Simulator,id=$device" \
+            -derivedDataPath "$RUNNER_TEMP/duo" -onlyUsePackageVersionsFromResolvedFile build
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" "$RUNNER_TEMP/duo/Build/Products/Debug-iphonesimulator/CodexMobile.app"
+          pid=$(xcrun simctl launch "$device" io.github.jeryzeng.codexmobile | awk '{print $NF}')
+          sleep 6
+          xcrun simctl spawn "$device" launchctl list | awk -v pid="$pid" '$1==pid && /codexmobile/ { found=1 } END { exit !found }'

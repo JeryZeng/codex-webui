@@ -1,0 +1,17 @@
+.build*/
+.swiftpm/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+*.ipa
+*.mobileprovision
+*.p12
+*.p8
+*.pem
+*.key
+*.xcarchive/
+*.xcrunlog
+*.local.xcconfig
+ExportOptions.plist
+
+__pycache__/
