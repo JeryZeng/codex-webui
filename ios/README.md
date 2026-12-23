@@ -32,13 +32,13 @@ xcodebuild -project ios/CodexMobile.xcodeproj -scheme CodexMobile \
 
 按 [Apple 的 iPhone Duo 适配指南](https://developer.apple.com/iphone-duo/prepare/)，iOS 26 SDK 构建的 App 在展开的内屏上以居中窗口显示，四周留白。首版需在真机验证外屏、展开兼容窗口、旋转、中文输入和图片缩放。iPhone 17 模拟器只能验证常规窗口与启动。
 
-0.1.4 开始使用 GitHub Actions 的 `xcode-27` 构建机，优先选择 Xcode 27.2，最低部署版本继续为 iOS 17。Web 端共享代码在 `main`，iOS 源码和工作流在 `ios/sdk27-duo`。App 在文档启动阶段向受信任的 WebUI 注入 `codexMobileAdaptive`。WebView 宽度达到 680 CSS 像素时常驻会话列表，收窄后恢复抽屉。切换尺寸时不重建 WebView，不清空草稿。配置区域宽度不足 360 点或使用超大字号时，字段名和输入框上下排列。
+当前 iOS 发布使用 Xcode Cloud 的 Archive 操作，选择 Xcode 27.1 或更新版本，最低部署版本继续为 iOS 17。Web 端共享代码在 `main`，iOS 源码在 `ios/sdk27-duo`。App 在文档启动阶段向受信任的 WebUI 注入 `codexMobileAdaptive`。WebView 宽度达到 680 CSS 像素时常驻会话列表，收窄后恢复抽屉。切换尺寸时不重建 WebView，不清空草稿。配置区域宽度不足 360 点或使用超大字号时，字段名和输入框上下排列。
 
 0.1.5 在 SDK 27 构建中使用系统 `UITabBarController` 的 `.tabSidebar` 模式和 `sidebar.preferredPlacement = .sidebar`。内屏优先在侧边显示 Codex 和配置，外屏和横向内屏由系统将带图标的标签纵向排列在侧边，参见 [Duo 系统栏说明](https://developer.apple.com/documentation/technologyoverviews/adjusting-bar-behavior-on-iphone-duo)。WebUI 使用剩余视口宽度决定是否同时展示会话列表。切换窗口尺寸时保留两个页面和原有导航栈。进入前台后保持常亮，离开前台时恢复系统自动锁屏。当前会话可以隐藏通知横幅并单独保留完成提示音。
 
-GitHub 分别执行未签名的真机 Release 构建和 iPhone Duo 模拟器启动检查。真机验收仍需确认内屏铺满、连续折叠与展开、键盘遮挡、侧边系统栏、导航和图片缩放。运行中的任务和输入草稿应保留。公开 CI 不接收签名材料、设备清单或 APNs 服务端私钥。
+Xcode Cloud 监听 iOS 分支，Web 端提交不需要更新原生包。真机验收仍需确认内屏铺满、连续折叠与展开、键盘遮挡、侧边系统栏、导航和图片缩放。运行中的任务和输入草稿应保留。公开 CI 不接收签名材料、设备清单或 APNs 服务端私钥。
 
-从对应提交的 Actions 下载构建产物，核对 GitHub 提供的归档 SHA-256。将内层 `CodexMobile-unsigned.zip` 的绝对路径设为 `UNSIGNED_ZIP`，构建日志中的内层 SHA-256 设为 `UNSIGNED_SHA256`，在本地 Mac 运行 `ios/scripts/adhoc.sh`。脚本检查应用标识、SDK、最低系统版本和架构，创建本地归档并通过 Xcode 导出签名安装包。未提供这两个变量时仍使用本机 Xcode 从源码构建。
+在 Xcode Cloud 对应构建的 Artifacts 中下载 iOS 归档。检查提交、应用标识、版本、构建号和 SDK，在受信任的本地 Mac 上导出 Ad Hoc 包。验证签名、目标设备、生产推送环境和完整下载内容后再发送临时安装链接。
 
 ## 1. 首次使用与日常连接
 
@@ -212,7 +212,7 @@ WebUI 在内存中保存仍待处理的请求。WebSocket 和 SSE 连接建立�
 3. 手机上用 Safari 打开安装页，点击安装。页面用 `itms-services` 请求 HTTPS 清单，系统根据清单下载签名 IPA。清单中的包标识、版本和资源地址应与本次构建一致。
 4. 保持隧道直到安装完成。验证启动和升级后立即关闭隧道与服务，清理临时文件。Quick Tunnel 地址会变化。无线安装失败时可改用 Mac 上的 Apple Configurator。
 
-**备选分发**为 GitHub Actions 的 macOS 构建和 TestFlight。外部测试者无需 UDID，首次外测需审核。公开 PR 不接触签名凭据。仅在受保护的发布流程中签名和上传。
+**备选分发**为 TestFlight。外部测试者无需 UDID，首次外测需审核。公开仓库不包含签名凭据。
 
 ### 本地打包
 
