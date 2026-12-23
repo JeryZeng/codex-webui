@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { steerQueued } from '../queued-message';
+import { recallQueued, steerQueued } from '../queued-message';
 import { composerDrafts } from '../public/composer-drafts.js';
 import { completionSound } from '../public/completion-sound.js';
 
@@ -149,5 +149,50 @@ test('native image drafts are scoped, survive a failed send and clear on accepta
     expect(images).toEqual([]);
   } finally {
     if(old)globalThis.window=old; else delete (globalThis as any).window;
+  }
+});
+
+test('recall and steer cannot both claim the same message', async () => {
+  const {rpc,calls} = fixture();
+  const [edit,steer] = await Promise.allSettled([recallQueued(rpc,params),steerQueued(rpc,params)]);
+  expect(edit).toMatchObject({status:'fulfilled',value:{input:message.input,clientUserMessageId:'client'}});
+  expect(steer.status).toBe('rejected');
+  expect(calls.every(c=>['thread/queue/list','thread/queue/delete'].includes(c.method))).toBe(true);
+  await expect(recallQueued(rpc,params)).rejects.toThrow('already left');
+});
+
+test('recall leaves unsupported inputs in the server queue', async () => {
+  const rpc = async (method:string) => {
+    expect(method).toBe('thread/queue/list');
+    return {data:[{...message,input:[{type:'audio',fileId:'voice'}]}]};
+  };
+  await expect(recallQueued(rpc,params)).rejects.toThrow('cannot be edited');
+});
+
+test('late recall restores the original draft and photos without changing the new conversation', async () => {
+  const old = globalThis.window;
+  const storage = new Map();
+  const native = {postMessage:async ({key,value}:any)=>{
+    if (value === undefined) return storage.get(key) || '';
+    storage.set(key,value);
+  }};
+  try {
+    (globalThis as any).window = {webkit:{messageHandlers:{codexDrafts:native}}};
+    const input = {value:''}, images:any[] = [];
+    const drafts = composerDrafts(input,()=>{},()=>{throw Error('unexpected storage error')},images);
+    await drafts.open('thread:a');
+    input.value = 'Original draft';
+    drafts.save();
+    await drafts.open('thread:b');
+    input.value = 'Other conversation';
+    const image={type:'image',url:'data:image/png;base64,iVBORw0KGgo='};
+    await drafts.append({text:'Recalled',images:[image]},'thread:a');
+    expect(input.value).toBe('Other conversation');
+    expect(images).toEqual([]);
+    await drafts.open('thread:a');
+    expect(input.value).toBe('Original draft\n\nRecalled');
+    expect(images).toEqual([image]);
+  } finally {
+    if (old) globalThis.window=old; else delete (globalThis as any).window;
   }
 });

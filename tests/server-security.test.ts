@@ -6,7 +6,7 @@ import { createPasswordSession, createStoredPassword, isAllowedBrowserRpcMethod,
 
 describe("WebUI server security boundary", () => {
   test("allows only the RPC methods used by the browser client", () => {
-    for (const method of ["model/list", "permissionProfile/list", "account/logout", "account/rateLimits/read", "thread/queue/add", "thread/queue/list", "thread/queue/start", "host/queue/steer", "thread/list", "thread/read", "thread/delete", "thread/resume", "thread/turns/list", "host/thread/live", "thread/start", "turn/start", "turn/steer", "turn/interrupt"]) {
+    for (const method of ["model/list", "permissionProfile/list", "account/logout", "account/rateLimits/read", "thread/queue/add", "thread/queue/list", "thread/queue/start", "host/queue/steer", "host/queue/recall", "thread/list", "thread/read", "thread/delete", "thread/resume", "thread/turns/list", "host/thread/live", "thread/start", "turn/start", "turn/steer", "turn/interrupt"]) {
       expect(isAllowedBrowserRpcMethod(method)).toBe(true);
     }
     for (const method of ["thread/queue/delete", "thread/queue/reorder", "fs/readFile", "fs/writeFile", "fs/remove", "fs/copy", "config/read", "account/read", "skills/list"]) {

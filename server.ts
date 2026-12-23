@@ -1,6 +1,6 @@
 import { DaemonClient } from "./daemon-client";
 import { ThreadRouter } from "./thread-router";
-import { steerQueued } from "./queued-message";
+import { recallQueued, steerQueued } from "./queued-message";
 import { createHash } from "node:crypto";
 import { statSync, createReadStream, existsSync, readFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -334,6 +334,11 @@ async function dispatchBrowserMessage(message: any) {
     try {
       if (!isAllowedBrowserRpcMethod(message.method)) throw new Error("RPC method is not available to browser clients");
       const params = message.params || {};
+      if (message.method === "host/queue/recall") {
+        const { input, clientUserMessageId } = await recallQueued(router.request, params);
+        router.forgetQueued(params.threadId, clientUserMessageId);
+        return { type: "rpc/result", id, result: { input } };
+      }
       if (message.method === "host/queue/steer") return { type: "rpc/result", id, result: await steerQueued(router.request, params) };
       const result = message.method === "host/thread/live"
         ? await readLiveThread(params.threadId)

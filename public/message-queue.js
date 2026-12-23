@@ -1,6 +1,17 @@
+import { codexIcon } from './codex-icons.js';
 import { imageButton, userInputParts } from './user-attachments.js';
 
-export function messageQueue(container, {rpc, t, toast, current, turn, sync, recover}) {
+function queueAction(name, title) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'queue-action';
+  button.title = title;
+  button.setAttribute('aria-label', title);
+  button.innerHTML = codexIcon(name);
+  return button;
+}
+
+export function messageQueue(container, {rpc, t, toast, current, turn, sync, recover, focus}) {
   let generation = 0;
   const pending = new Set();
   function clear() {
@@ -27,30 +38,38 @@ export function messageQueue(container, {rpc, t, toast, current, turn, sync, rec
           : content.text || item.input.map(part=>part.path || part.type).join(' ');
         label.title = label.textContent;
         label.dataset.i18nIgnore = '';
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.disabled = pending.has(item.id);
-        button.textContent = t(turn() ? 'Steer now' : 'Send now');
-        button.onclick = async () => {
+        const edit = queueAction('pencil', t('Edit queued message'));
+        const send = queueAction('chevronsUp', t(turn() ? 'Steer now' : 'Send now'));
+        edit.disabled = send.disabled = pending.has(item.id);
+        async function act(editing) {
           if (pending.has(item.id) || current() !== threadId) return;
           pending.add(item.id);
-          button.disabled = true;
+          edit.disabled = send.disabled = true;
           try {
-            const expectedTurnId = turn();
             const params = {threadId, queuedSubmissionId:item.id};
-            if (expectedTurnId) await rpc('host/queue/steer', {...params,expectedTurnId});
-            else await rpc('thread/queue/start', params);
-            if (current() === threadId) sync();
+            if (editing) {
+              // WKWebView needs the focus call inside the original tap.
+              focus();
+              const {input} = await rpc('host/queue/recall', params);
+              await recover(threadId, userInputParts(input));
+            } else {
+              const expectedTurnId = turn();
+              if (expectedTurnId) await rpc('host/queue/steer', {...params,expectedTurnId});
+              else await rpc('thread/queue/start', params);
+              if (current() === threadId) sync();
+            }
           } catch (error) {
-            if (error.code === 'queue_recovery_failed' && current() === threadId) recover(content);
+            if (error.code === 'queue_recovery_failed') await recover(threadId, content);
             toast(t(error.message), 5200);
           } finally {
             pending.delete(item.id);
-            button.disabled = false;
+            edit.disabled = send.disabled = false;
             if (current() === threadId) refresh();
           }
-        };
-        row.append(label,button);
+        }
+        edit.onclick = () => act(true);
+        send.onclick = () => act(false);
+        row.append(label,edit,send);
         return row;
       }));
       container.hidden = !data.length;

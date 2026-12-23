@@ -94,6 +94,8 @@ Object.assign(ZH_CN, {
   "Running commands": "正在执行命令",
   "{count} failed": "{count} 条失败",
   "Could not requeue this message. Check the conversation before resending.": "未能重新排队，请核对对话后再重发",
+  "Edit queued message": "撤回到输入框编辑",
+  "This message contains attachments that cannot be edited here.": "这条消息含有暂不支持编辑的附件，已保留在队列中",
   "Steer now": "立即插话",
   "Send now": "立即发送",
   "Draft storage unavailable": "无法在本机保存草稿",

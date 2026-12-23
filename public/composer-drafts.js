@@ -66,28 +66,55 @@ export function composerDrafts(input, refresh, warn, images = []) {
       else localStorage.removeItem(prefix + id);
     } catch { storageError(); }
   }
-  async function open(id) {
+  async function read(id) {
+    const value = (native ? await native.postMessage({key:id}) : localStorage.getItem(prefix + id)) || '';
+    if (!value.startsWith(marker)) return {text:value, images:[]};
+    const parts = await photos(id).catch(storageError);
+    return {text:value.slice(marker.length), images:Array.isArray(parts) ? parts : []};
+  }
+  let opening;
+  function open(id) {
+    opening = load(id);
+    return opening;
+  }
+  async function load(id) {
     key = id;
     const ticket = ++generation, version = edits.get(id);
-    const current = () => ticket === generation && version === edits.get(id) && !input.value && !images.length;
     input.value = '';
     images.length = 0;
     savedImages = [];
     refresh();
     try {
-      const value = (native ? await native.postMessage({key:id}) : localStorage.getItem(prefix + id)) || '';
-      if (!current()) return;
-      if (value.startsWith(marker)) {
-        const parts = await photos(id).catch(storageError);
-        if (!current()) return;
-        input.value = value.slice(marker.length);
-        if (Array.isArray(parts)) {
-          images.push(...parts);
-          savedImages = parts;
-        }
-      } else input.value = value;
+      const draft = await read(id);
+      if (ticket !== generation || version !== edits.get(id) || input.value || images.length) return;
+      input.value = draft.text;
+      images.push(...draft.images);
+      savedImages = draft.images;
     } catch { storageError(); }
     refresh();
+  }
+  async function append(content, id = key) {
+    const merge = text => [text, content.text].filter(Boolean).join('\n\n');
+    // A recall can finish after navigation. Save it in its original thread
+    // without touching the new conversation's text, photos or selection.
+    while (true) {
+      if (id === key) {
+        // A slow native draft read must finish before the merge.
+        const pending = opening;
+        await pending;
+        if (id !== key || pending !== opening) continue;
+        input.value = merge(input.value);
+        images.push(...content.images);
+        save();
+        refresh();
+        return;
+      }
+      const version = edits.get(id);
+      const draft = await read(id);
+      if (version !== edits.get(id) || id === key) continue;
+      write(id, merge(draft.text), [...draft.images, ...content.images]);
+      return;
+    }
   }
   function save() { write(key,input.value,images.slice()); }
   function submitting() {
@@ -121,5 +148,5 @@ export function composerDrafts(input, refresh, warn, images = []) {
       },
     };
   }
-  return {open,save,submitting,remove:id=>write('thread:' + id, '', [], true)};
+  return {open,save,append,submitting,remove:id=>write('thread:' + id, '', [], true)};
 }

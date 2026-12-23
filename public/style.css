@@ -974,9 +974,12 @@ html.mobile-device.mobile-wide{--sidebar-w:clamp(210px,29vw,260px)}
 .mobile-device.mobile-wide .sidebar-search-panel{width:calc(var(--sidebar-w) - 16px)}
 
 #messageQueue:not([hidden]){display:grid;grid-template-columns:minmax(0,1fr);gap:4px;max-height:clamp(44px,22dvh,148px);overflow:auto;margin-bottom:8px;overscroll-behavior:contain}
-#messageQueue>div{display:flex;align-items:center;gap:10px;padding-left:10px;border-radius:12px;background:color-mix(in srgb,var(--app-link) 8%,transparent)}
-#messageQueue span{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:13px}
-#messageQueue button{flex:none;color:var(--app-link);padding:0 12px;min-height:40px;font-size:13px;font-weight:600}
+#messageQueue>div{display:flex;align-items:center;padding-inline:10px 2px;border-radius:12px;background:color-mix(in srgb,var(--app-link) 8%,transparent)}
+#messageQueue>div>span{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:13px}
+#messageQueue .queue-action{display:grid;place-items:center;flex:none;width:40px;height:40px;border-radius:10px;color:var(--app-link)}
+#messageQueue span+.queue-action{color:var(--app-text-secondary)}
+#messageQueue .queue-action:is(:hover,:active,:focus-visible){background:var(--app-hover)}
+#messageQueue .queue-action svg{width:18px;height:18px}
 #messageQueue button:disabled{opacity:.5}
 .activity-group.commands:not(.single) .activity-items{margin:2px 0 0 7px;padding:2px 0 2px 12px;border-left:1px solid var(--app-border-default)}
 .activity-group .activity-item[hidden]{display:none}
@@ -991,7 +994,7 @@ html.mobile-device.mobile-wide{--sidebar-w:clamp(210px,29vw,260px)}
 #composerImages .message-image,.user-images .message-image,#messageQueue .message-image{width:100%;height:100%;object-fit:cover}
 #composerImages .remove-image{position:absolute;right:2px;top:2px;width:26px;height:26px;border-radius:50%;background:#000a;color:#fff;display:grid;place-items:center}
 #composerImages .remove-image .icon-slot{width:14px;height:14px}
-#messageQueue .message-image-button{width:34px;height:34px;min-height:0;padding:0;border-radius:6px}
+#messageQueue .message-image-button{flex:none;margin-right:8px;width:34px;height:34px;min-height:0;padding:0;border-radius:6px}
 .user-images{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
 .user-images.with-caption{margin-bottom:6px}
 .user-images .message-image-button{width:clamp(72px,22vw,118px);aspect-ratio:1;padding:0}

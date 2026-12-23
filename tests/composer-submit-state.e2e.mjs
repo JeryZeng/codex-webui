@@ -49,6 +49,12 @@ try{
           list.push({...payload.params,id:String(payload.id)});
           return ok({queuedSubmission:list.at(-1)});
         }
+        if (payload.method === 'host/queue/recall') {
+          const item = list.find(item=>item.id===payload.params.queuedSubmissionId);
+          window.__queue = list.filter(entry=>entry!==item);
+          if (!item) return Response.json({type:'rpc/error',id:payload.id,error:'This message has already left the queue.'});
+          return ok({input:item.input});
+        }
         if (payload.method === 'host/queue/steer') {
           window.__queue = list.filter(item=>item.id!==payload.params.queuedSubmissionId);
           return ok({});
@@ -87,24 +93,41 @@ try{
   await page.waitForTimeout(100);
   const afterSteer=await page.evaluate(()=>({input:document.querySelector('#prompt')?.value,mode:document.querySelector('#sendButton')?.dataset.submitMode,call:window.__composerRpcCalls.find(call=>call.method==='thread/queue/add')}));
   assert.ok(afterSteer.call.params.clientUserMessageId);
-  assert.equal(await page.locator('#messageQueue button').innerText(), 'Steer now');
+  const queued = page.locator('#messageQueue');
+  const steerNow = queued.getByRole('button',{name:'Steer now'});
+  const edit = queued.getByRole('button',{name:'Edit queued message'});
+  for (const action of [edit,steerNow]) {
+    assert.equal(await action.innerText(), '');
+    assert.equal(await action.locator('svg').count(), 1);
+    assert.ok((await action.boundingBox()).width >= 40);
+  }
   await page.fill('#prompt', 'Second'.repeat(80));
   await page.press('#prompt','Enter');
-  await page.locator('#messageQueue button').nth(1).waitFor();
+  await steerNow.nth(1).waitFor();
   const queueBox = await page.locator('#messageQueue').boundingBox();
   const composerBox = await page.locator('#composer').boundingBox();
   assert.ok(queueBox.y + queueBox.height < composerBox.y);
   assert.equal(queueBox.x, composerBox.x);
   assert.equal(queueBox.width, composerBox.width);
   assert.ok(await page.locator('#messageQueue').evaluate(el=>el.scrollWidth===el.clientWidth));
-  await page.locator('#messageQueue button').nth(1).click();
-  await page.waitForFunction(()=>document.querySelectorAll('#messageQueue button').length===1);
+  await steerNow.nth(1).click();
+  await page.waitForFunction(()=>document.querySelectorAll('#messageQueue>div').length===1);
   assert.match(await page.locator('#messageQueue').innerText(), /Change direction/);
   const immediate = await page.evaluate(()=>window.__composerRpcCalls.filter(call=>call.method==='host/queue/steer'));
   assert.equal(immediate.length, 1);
   assert.equal(immediate[0].params.expectedTurnId,'composer-turn');
   assert.notEqual(immediate[0].params.queuedSubmissionId,String(afterSteer.call.id));
-  await page.locator('#messageQueue button').click();
+  await page.fill('#prompt','Keep this draft');
+  await edit.click();
+  await page.waitForFunction(()=>document.querySelector('#messageQueue').hidden);
+  assert.equal(await page.inputValue('#prompt'),'Keep this draft\n\nChange direction while this task is running.');
+  assert.ok(await page.locator('#prompt').evaluate(e=>document.activeElement===e && e.selectionStart===e.value.length));
+  assert.equal(await page.evaluate(()=>window.__composerRpcCalls.filter(c=>c.method==='host/queue/steer').length),1);
+  await page.fill('#prompt','Edited text');
+  await page.press('#prompt','Enter');
+  await steerNow.waitFor();
+  assert.equal(await queued.innerText(),'Edited text');
+  await steerNow.click();
   await page.waitForFunction(()=>document.querySelector('#messageQueue').hidden);
   assert.equal(await page.locator('#messageQueue').boundingBox(), null);
   await page.click('#sendButton');
@@ -155,7 +178,14 @@ try{
   await page.waitForFunction(()=>document.querySelector('#messageQueue img')?.naturalWidth);
   assert.deepEqual(await page.evaluate(()=>window.__queue.at(-1).input),[photo]);
   assert.equal(await page.locator('#composerImages img').count(),0);
-  await page.click('#messageQueue button:not(.message-image-button)');
+  await edit.click();
+  await page.waitForFunction(()=>document.querySelector('#composerImages img')?.naturalWidth);
+  assert.equal(await page.inputValue('#prompt'),'');
+  await page.fill('#prompt','Photo caption');
+  await page.click('#sendButton');
+  await edit.waitFor();
+  assert.deepEqual(await page.evaluate(()=>window.__queue.at(-1).input),[photo,{type:'text',text:'Photo caption'}]);
+  await steerNow.click();
   await page.waitForFunction(()=>document.querySelector('#messageQueue').hidden);
   await page.evaluate(()=>globalThis.__codexWebuiDebug.syncTurnSnapshot({id:'upload-turn',status:'completed',items:[]}));
   await chooseImage();

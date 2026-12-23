@@ -45,6 +45,11 @@ export class ThreadRouter {
 
   owns(id: string) { return this.routes.has(id); }
 
+  forgetQueued(id: string, clientId: string) {
+    const route = this.routes.get(id);
+    if (route?.messages.delete(clientId)) this.releaseWhenIdle(id, route);
+  }
+
   private forget(id: string, route: Route) {
     clearTimeout(route.idle);
     if (this.routes.get(id) === route) this.routes.delete(id);

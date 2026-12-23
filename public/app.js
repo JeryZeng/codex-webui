@@ -1408,12 +1408,14 @@ function hasComposerInput() {
 }
 const queue = messageQueue($('#messageQueue'), {
   rpc, t, toast, current: () => state.active?.id, turn: activeTurnId, sync: () => scheduleActiveThreadSync(0),
-  recover({text,images}) {
-    composerImages.push(...images);
+  focus: () => $('#prompt').focus({preventScroll:true}),
+  async recover(threadId, content) {
+    await drafts.append(content, threadId === state.active?.id ? undefined : 'thread:' + threadId);
+    if (threadId !== state.active?.id) return;
+    closeComposerAutocomplete();
     const input = $('#prompt');
-    input.value = [input.value, text].filter(Boolean).join('\n\n');
-    drafts.save();
-    refreshAttachments();
+    input.setSelectionRange(input.value.length, input.value.length);
+    input.scrollTop = input.scrollHeight;
   },
 });
 function openNewDraft() {
