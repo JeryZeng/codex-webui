@@ -162,15 +162,18 @@ try{
   await page.fill('#prompt','Describe this');
   await page.click('#sendButton');
   await page.waitForFunction(()=>document.querySelector('.user-images img')?.naturalWidth);
+  const photoTime = page.locator('.user-message:has(img) + time');
+  assert.match(await photoTime.textContent(), /^\d\d:\d\d$/);
   const content=[photo,{type:'text',text:'Describe this'}];
   assert.deepEqual(await page.evaluate(()=>window.__composerRpcCalls.findLast(call=>call.method==='turn/start').params.input),content);
   await page.evaluate(content=>{
     const api=globalThis.__codexWebuiDebug;
-    api.notify('item/completed',{threadId:'upload-thread',turnId:'photo-turn',item:{type:'userMessage',id:'photo-message',content}});
+    api.notify('item/completed',{threadId:'upload-thread',turnId:'photo-turn',item:{type:'userMessage',id:'photo-message',content,startedAtMs:Date.UTC(2024,0,2,3,4)}});
     api.syncTurnSnapshot({id:'upload-turn',status:'inProgress',itemsView:'full',items:[]});
   },content);
   assert.equal(await page.locator('.user-images img').count(),1);
   assert.equal(await page.locator('.user-message:has(img)').textContent(),'Describe this');
+  assert.equal(await photoTime.getAttribute('datetime'),'2024-01-02T03:04:00.000Z');
   assert.equal(await page.evaluate(()=>window.__composerUploadStarted),0);
   const chooseText=()=>page.setInputFiles('#composerFileInput',{name:'notes.txt',mimeType:'text/plain',buffer:Buffer.from('notes')});
   await chooseText();

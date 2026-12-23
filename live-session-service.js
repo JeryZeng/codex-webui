@@ -104,6 +104,13 @@ function finishActiveCommand(state, raw) {
   if (!details.running) state.activeCommandId = null;
 }
 
+// Match the app-server userMessage shape when replaying a live CLI turn.
+function userMessageTiming(event) {
+  const { started_at_ms, completed_at_ms } = event.payload;
+  const startedAtMs = started_at_ms ?? completed_at_ms ?? Date.parse(event.timestamp);
+  return Number.isFinite(startedAtMs) ? { startedAtMs } : {};
+}
+
 export function applyRolloutEvent(state, event) {
   if (!event || typeof event !== "object") return state;
   if (typeof event.timestamp === "string") state.lastEventAt = event.timestamp;
@@ -152,7 +159,7 @@ export function applyRolloutEvent(state, event) {
   if (event.type === "event_msg" && payload.type === "item_completed" &&
       payload.turn_id === state.turn.id && payload.item?.type === "UserMessage" && payload.item.id) {
     const { id, content } = payload.item;
-    const item = { id, type: "userMessage", content, status: "completed" };
+    const item = { id, type: "userMessage", content, status: "completed", ...userMessageTiming(event) };
     const legacy = state.lastLegacyUserMessage;
     state.hasCompletedUserMessages = true;
     state.lastLegacyUserMessage = null;
@@ -161,7 +168,7 @@ export function applyRolloutEvent(state, event) {
       const index = state.itemIndex.get(legacy.id);
       state.itemIndex.delete(legacy.id);
       state.itemIndex.set(id, index);
-      state.turn.items[index] = { ...item, legacyId: legacy.id };
+      state.turn.items[index] = { ...state.turn.items[index], ...item, legacyId: legacy.id };
     } else {
       upsertItem(state, item);
     }
@@ -177,6 +184,7 @@ export function applyRolloutEvent(state, event) {
         id,
         type: "userMessage",
         content: [{ type: "text", text }],
+        ...userMessageTiming(event),
         status: "completed",
       });
       state.lastLegacyUserMessage = { id, text };

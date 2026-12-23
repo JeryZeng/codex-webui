@@ -4,7 +4,7 @@ import { composerDrafts } from './composer-drafts.js';
 import { messageQueue } from './message-queue.js';
 import { questionForm, asyncQuestions, parseQuestionReply, renderQuestionReply, formatQuestionReply } from "./question-form.js";
 import { attachPromptHighlight } from "./prompt-highlight.js";
-import { DEFAULT_TURN_PAGE_SIZE, applyComposerSuggestion, createLatestRequestGate, filterAppModels, getComposerAutocomplete, resolveComposerPlaceholder, selectModelState } from './ui-core.js';
+import { DEFAULT_TURN_PAGE_SIZE, applyComposerSuggestion, createLatestRequestGate, filterAppModels, formatMessageTime, getComposerAutocomplete, resolveComposerPlaceholder, selectModelState } from './ui-core.js';
 import { agentMessageText, localDownloadUrl, renderAssistantMarkdown, renderFileMarkdown, renderItemImages } from './rendering.js';
 import { codexIcon, hydrateCodexIcons } from './codex-icons.js';
 import { codexInterfaceMark } from './codex-brand.js';
@@ -838,6 +838,10 @@ function renderTurn(turn,root=$('#conversation'),preserveItems=null){
     if(preserveItems?.has(item.id))continue;
     const steering=index>0||String(item.legacyId??item.id).startsWith('host-user-');
     const el=upsertItem(item,turn.id,root,false,steering);
+    // Only the opening prompt can use the start of a legacy turn.
+    if (!steering && item.type === 'userMessage' && !el.querySelector('time')) {
+      setMessageTime(el, turn.startedAtMs ?? (Number.isFinite(turn.startedAt) ? turn.startedAt * 1000 : null));
+    }
     if(el)events?.add(el);
   }
   syncAsyncQuestions(turn.id, turn.status==='inProgress');
@@ -845,6 +849,36 @@ function renderTurn(turn,root=$('#conversation'),preserveItems=null){
   syncWorkedForDivider(turn.id,turnDurationMs(turn));
 }
 const renderedInputs = new WeakMap();
+function renderMessageTime(node, date, now) {
+  const {short,full} = formatMessageTime(date, now, t('Yesterday'));
+  if (node.textContent !== short) node.textContent = short;
+  if (node.title !== full) node.title = full;
+}
+function setMessageTime(el, ms) {
+  if (!Number.isFinite(ms)) return;
+  let node = el.querySelector('time');
+  if (node && Date.parse(node.dateTime) === ms) return;
+  const date = new Date(ms);
+  if (!Number.isFinite(date.getTime())) return;
+  if (!node) {
+    node = document.createElement('time');
+    node.className = 'user-message-time';
+    node.dataset.i18nIgnore = '';
+    el.append(node);
+  }
+  node.dateTime = date.toISOString();
+  renderMessageTime(node, date, new Date());
+}
+let messageDateTimer;
+function refreshMessageTimes() {
+  const now = new Date();
+  for (const node of $('#conversation').querySelectorAll('.user-message-time')) {
+    renderMessageTime(node, new Date(node.dateTime), now);
+  }
+  clearTimeout(messageDateTimer);
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  messageDateTimer = setTimeout(refreshMessageTimes, midnight.getTime() - now.getTime());
+}
 function sameInput(a, b) {
   return a?.text === b.text && a.images.length === b.images.length &&
     a.images.every((part,i)=>part.path === b.images[i].path && part.url === b.images[i].url);
@@ -952,7 +986,7 @@ function upsertItem(item,turnId,root=$('#conversation'),live=true,steering){
       }
     }
     renderedInputs.set(el, content);
-
+    setMessageTime(el, item.startedAtMs ?? item.completedAtMs);
   }
   const questions=item.type==='agentMessage'&&asyncQuestions(item);
   if(questions){
@@ -1544,7 +1578,7 @@ async function submitPrompt(event) {
       return;
     }
     optimisticId = 'local-' + clientUserMessageId;
-    upsertItem({id:optimisticId, type:'userMessage', content:parts}, 'optimistic');
+    upsertItem({id:optimisticId, type:'userMessage', content:parts, startedAtMs:Date.now()}, 'optimistic');
     await rpc('turn/start', {threadId:state.active.id, clientUserMessageId, input:parts, model:state.selectedModel,
       effort:$('#effortSelect').value, cwd:state.active.cwd, ...permissionTurnPolicy(state.active.cwd)});
     draft.accepted();
@@ -1874,6 +1908,7 @@ $('#productModeButton').onclick=()=>toast('Codex mode');$('#sidebarSearchButton'
 $('#languageSelect').value=i18n.preference;
 $('#languageSelect').onchange=event=>i18n.setPreference(event.currentTarget.value);
 function refreshLocalizedRuntime(){
+  refreshMessageTimes();
   $('#languageSelect').value=i18n.preference;
   if(!state.active)$('#threadTitle').textContent=t('New task');
   if(!folderBrowse.selected)$('#folderSelection').textContent=t('No folder selected');
@@ -1890,6 +1925,7 @@ i18n.subscribe(renderAccountUsage);
 // replacing DOM nodes, which would also lose selection and history anchors.
 let foregroundFrame;
 function resumeConversation() {
+  refreshMessageTimes();
   if (document.hidden || !state.active || foregroundFrame) return;
   if (state.connected) scheduleActiveThreadSync(0);
   if (!window.webkit?.messageHandlers?.mobile) return;

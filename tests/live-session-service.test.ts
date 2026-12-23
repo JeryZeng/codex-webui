@@ -111,6 +111,7 @@ describe("Desktop-style live session reader", () => {
       expect(updated.items[0]).toMatchObject({
         id: "host-user-turn-3-2",
         type: "userMessage",
+        startedAtMs: Date.parse("2026-08-11T06:26:26.000Z"),
         content: [{ type: "text", text: "Steer the active task" }],
       });
       expect(updated.items[1]).toMatchObject({
@@ -127,6 +128,7 @@ describe("Desktop-style live session reader", () => {
       line("event_msg", {
         type: "item_completed",
         turn_id: turnId,
+        started_at_ms: Date.parse("2026-08-11T06:25:59.000Z"),
         item: { type: "UserMessage", id, content: [{ type: "text", text }] },
       });
     const input = [
@@ -145,6 +147,7 @@ describe("Desktop-style live session reader", () => {
       "opening-item", "commentary-item", "steer-item-one", "steer-item-two",
     ]);
     expect(turn.items[2]).toMatchObject({
+      startedAtMs: Date.parse("2026-08-11T06:25:59.000Z"),
       type: "userMessage", content: [{ type: "text", text: "Continue" }], status: "completed",
     });
   });

@@ -4,6 +4,7 @@ export const LOCALE_PREFERENCES = Object.freeze(["system", "zh-CN", "en"]);
 const ZH_CN = Object.create(null);
 
 Object.assign(ZH_CN, {
+  "Yesterday": "昨天",
   "Waiting for your answer": "等待你回答",
   "Other answer": "其他回答",
   "Type your answer": "请输入回答",

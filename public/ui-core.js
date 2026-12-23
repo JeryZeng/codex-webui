@@ -1,5 +1,19 @@
 export const DEFAULT_TURN_PAGE_SIZE = 5;
 
+export function formatMessageTime(date, now, yesterdayLabel) {
+  const pad = value => String(value).padStart(2, "0");
+  const year = date.getFullYear();
+  const monthDay = pad(date.getMonth() + 1) + "-" + pad(date.getDate());
+  const clock = pad(date.getHours()) + ":" + pad(date.getMinutes());
+  const full = year + "-" + monthDay + " " + clock + ":" + pad(date.getSeconds());
+  // Calendar days can have 23 or 25 hours in the device's time zone.
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  let day = year === now.getFullYear() ? monthDay : year + "-" + monthDay;
+  if (date.toDateString() === now.toDateString()) day = "";
+  else if (date.toDateString() === yesterday.toDateString()) day = yesterdayLabel;
+  return { short: day ? day + " " + clock : clock, full };
+}
+
 export function createLatestRequestGate() {
   let generation = 0;
   return {

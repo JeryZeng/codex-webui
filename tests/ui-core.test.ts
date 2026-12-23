@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { DEFAULT_TURN_PAGE_SIZE, applyComposerSuggestion, createLatestRequestGate, createTurnWindow, filterAppModels, getComposerAutocomplete, resolveComposerPlaceholder, selectModelState } from "../public/ui-core.js";
+import { DEFAULT_TURN_PAGE_SIZE, applyComposerSuggestion, createLatestRequestGate, createTurnWindow, filterAppModels, formatMessageTime, getComposerAutocomplete, resolveComposerPlaceholder, selectModelState } from "../public/ui-core.js";
+
+test("message times shorten by local calendar day and year", () => {
+  const date = new Date(2025, 11, 31, 9, 7, 4);
+  const format = (now: Date) => formatMessageTime(date, now, "昨天");
+  expect(format(new Date(2025, 11, 31, 23, 59))).toEqual({short:"09:07", full:"2025-12-31 09:07:04"});
+  expect(format(new Date(2026, 0, 1, 23, 59)).short).toBe("昨天 09:07");
+  expect(format(new Date(2026, 0, 2)).short).toBe("2025-12-31 09:07");
+  expect(formatMessageTime(new Date(2026, 1, 1, 0, 5), new Date(2026, 1, 3), "Yesterday").short).toBe("02-01 00:05");
+});
 
 describe("conversation turn window", () => {
   test("uses a small default page for fast first paint", () => {

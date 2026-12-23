@@ -183,6 +183,23 @@ if(steeringOrder.join('|')!=='synced-command|Steer this task from the CLI.|synce
   throw new Error(`Steering should appear between the surrounding activity: ${steeringOrder.join('|')}`);
 }
 await page.setViewportSize({width:390,height:844});
+await page.evaluate(()=>{
+  const api=globalThis.__codexWebuiDebug;
+  const user=id=>({id,type:'userMessage',content:[{type:'text',text:id}]});
+  const turn={id:'message-times',status:'completed',startedAt:new Date(2023,2,4,5,6).getTime()/1000,items:[
+    user('old-prompt'),{...user('later-steer'),startedAtMs:new Date(2023,2,4,5,22).getTime()},user('unknown-time')
+  ]};
+  api.syncTurnSnapshot(turn);
+  api.syncTurnSnapshot(turn);
+  const times=[...document.querySelectorAll('[data-user-turn-id="message-times"] time')];
+  if(times.map(node=>node.textContent).join('|')!=='2023-03-04 05:06|2023-03-04 05:22')
+    throw new Error('Opening and steering messages should have distinct timestamps without fabricating missing times');
+  for(const time of times){
+    const bubble=time.previousElementSibling.getBoundingClientRect(), rect=time.getBoundingClientRect();
+    if(!rect.width || rect.top < bubble.bottom || Math.abs(rect.right-bubble.right)>5)
+      throw new Error('Message time should be aligned below the bubble on the right');
+  }
+});
 await page.evaluate(()=>globalThis.__codexWebuiDebug.notify('item/completed',{
   turnId:'synced-turn',
   item:{id:'short-steer',type:'userMessage',content:[{type:'text',text:'测试'}]},
