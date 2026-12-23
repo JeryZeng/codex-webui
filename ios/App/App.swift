@@ -88,6 +88,13 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         settings.tabBarItem = UITabBarItem(title: "配置", image: UIImage(systemName: "gearshape"), tag: 1)
         codex.tabBarItem = UITabBarItem(title: "Codex", image: UIImage(systemName: "terminal"), tag: 0)
         tabController.setViewControllers([codex, settings], animated: false)
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, *) {
+            // UIKit chooses the compact tab bar again when the inner display closes.
+            tabController.mode = .tabSidebar
+            tabController.sidebar.preferredPlacement = .sidebar
+        }
+        #endif
         tabs = tabController
         window?.rootViewController = tabController
     }
