@@ -2,6 +2,7 @@ import UIKit
 import WebKit
 import WebUITunnel
 import UserNotifications
+import CryptoKit
 
 extension UIView {
     func fill(with child: UIView) {
@@ -31,10 +32,54 @@ final class FailureView: UIView {
     }
 }
 
-private final class MessageHandler: NSObject, WKScriptMessageHandler {
+private enum LocalDrafts {
+    // Serialize writes with subsequent reads, even when SSH replaces the WebView.
+    static let queue = DispatchQueue(label: "CodexMobile.drafts")
+
+    static func access(_ key: String, at destination: Destination, value: String?) throws -> String {
+        let scope = [destination.host.lowercased(), destination.port, destination.username,
+                     destination.webPort, destination.fingerprint ?? "", key]
+        let name = SHA256.hash(data: try JSONEncoder().encode(scope)).map { String(format: "%02x", $0) }.joined()
+        let manager = FileManager.default
+        var folder = try manager.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                     appropriateFor: nil, create: true).appendingPathComponent("Drafts", isDirectory: true)
+        let file = folder.appendingPathComponent(name)
+        guard let value else {
+            return manager.fileExists(atPath: file.path) ? try String(contentsOf: file, encoding: .utf8) : ""
+        }
+        if value.isEmpty {
+            if manager.fileExists(atPath: file.path) { try manager.removeItem(at: file) }
+        } else {
+            try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try folder.setResourceValues(values)
+            try Data(value.utf8).write(to: file, options: [.atomic, .completeFileProtection])
+        }
+        return ""
+    }
+}
+
+private final class MessageHandler: NSObject, WKScriptMessageHandler, WKScriptMessageHandlerWithReply {
     weak var browser: Browser?
     func userContentController(_ userContentController: WKUserContentController,
                                didReceive message: WKScriptMessage) { browser?.receive(message) }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping (Any?, String?) -> Void) {
+        guard let destination = browser?.draftDestination(message),
+              let body = message.body as? [String: Any], let key = body["key"] as? String,
+              key.hasPrefix("thread:") || key.hasPrefix("new:"),
+              key.utf8.count <= 4096, body["value"] == nil || body["value"] is String else {
+            replyHandler(nil, "Invalid draft request")
+            return
+        }
+        let value = body["value"] as? String
+        LocalDrafts.queue.async {
+            let result = try? LocalDrafts.access(key, at: destination, value: value)
+            DispatchQueue.main.async { replyHandler(result, result == nil ? "Draft storage unavailable" : nil) }
+        }
+    }
 }
 
 final class Browser: UIViewController, WKUIDelegate, WKNavigationDelegate {
@@ -67,6 +112,7 @@ final class Browser: UIViewController, WKUIDelegate, WKNavigationDelegate {
         if trusted, let script = Bundle.main.url(forResource: "Bridge", withExtension: "js"),
            let source = try? String(contentsOf: script, encoding: .utf8) {
             config.userContentController.add(handler, name: "mobile")
+            if home { config.userContentController.addScriptMessageHandler(handler, contentWorld: .page, name: "codexDrafts") }
             let enabled = UserDefaults.standard.bool(forKey: "completionAlerts")
             config.userContentController.addUserScript(WKUserScript(source: "window.codexMobileAlerts=\(enabled);\n" + source, injectionTime: .atDocumentStart,
                                                                     forMainFrameOnly: true))
@@ -196,6 +242,12 @@ final class Browser: UIViewController, WKUIDelegate, WKNavigationDelegate {
         let next = Browser(session: session, url: url)
         next.reconnect = reconnect
         nav.pushViewController(next, animated: true)
+    }
+
+    fileprivate func draftDestination(_ message: WKScriptMessage) -> Destination? {
+        guard home, trusted, message.frameInfo.isMainFrame, message.webView === web,
+              let page = message.frameInfo.request.url, session.owns(page), page.path == "/" else { return nil }
+        return session.destination
     }
 
     fileprivate func receive(_ message: WKScriptMessage) {

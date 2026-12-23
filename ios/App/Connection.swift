@@ -48,6 +48,7 @@ enum KeyStore {
 final class WebSession: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     private(set) var apns = false
     let tunnel: Tunnel
+    let destination: Destination
     let store = WKWebsiteDataStore.nonPersistent()
     private(set) lazy var http: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -57,7 +58,10 @@ final class WebSession: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
         return URLSession(configuration: config, delegate: self, delegateQueue: nil)
     }()
 
-    init(_ tunnel: Tunnel) { self.tunnel = tunnel }
+    init(_ tunnel: Tunnel, destination: Destination) {
+        self.tunnel = tunnel
+        self.destination = destination
+    }
 
     var origin: URL { tunnel.origin }
     func owns(_ url: URL) -> Bool {
@@ -229,7 +233,7 @@ final class Connection: ObservableObject {
                     throw TunnelError.rejected
                 }
                 let tunnel = try await Tunnel.connect(to: config, secret: key)
-                let web = WebSession(tunnel)
+                let web = WebSession(tunnel, destination: config)
                 incoming = web
                 guard generation == id else { return }
                 message = "正在检查 WebUI…"

@@ -117,9 +117,18 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {
+        UIApplication.shared.isIdleTimerDisabled = true
         connection.resume()
         routeNotification()
     }
+
+    func sceneWillResignActive(_ scene: UIScene) {
+        // The idle timer is shared by every window, including on a second display.
+        UIApplication.shared.isIdleTimerDisabled = UIApplication.shared.connectedScenes.contains {
+            $0 !== scene && $0.activationState == .foregroundActive
+        }
+    }
+
     func sceneDidDisconnect(_ scene: UIScene) {
         monitor.cancel()
         connection.disconnect()
