@@ -63,6 +63,20 @@ describe("model selection", () => {
     ];
     expect(selectModelState(models, "removed-model").model).toBe("gpt-6-astra");
   });
+
+  test("uses configured defaults only for the intended model and supported efforts", () => {
+    const efforts = ["medium", "xhigh"].map(reasoningEffort => ({ reasoningEffort }));
+    const models = [
+      { model: "other", isDefault: true, defaultReasoningEffort: "medium", supportedReasoningEfforts: efforts },
+      { model: "gpt-6.3-astra", defaultReasoningEffort: "medium", supportedReasoningEfforts: efforts },
+    ];
+    const defaults = { model: "gpt-6.3-astra", effort: "xhigh" };
+    expect(selectModelState(models, null, defaults)).toMatchObject({ model: defaults.model, effort: "xhigh" });
+    expect(selectModelState(models, "removed", defaults).model).toBe(defaults.model);
+    expect(selectModelState(models, "other", defaults)).toMatchObject({ model: "other", effort: "medium" });
+    expect(selectModelState(models, null, { ...defaults, effort: "invalid" }).effort).toBe("medium");
+    expect(selectModelState(models.slice(0, 1), null, defaults).effort).toBe("medium");
+  });
 });
 
 describe("composer placeholder", () => {

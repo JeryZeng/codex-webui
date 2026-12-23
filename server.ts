@@ -14,10 +14,12 @@ import { rpcErrorPayload } from "./public/bridge-errors.js";
 import { createTerminalSession, normalizeTerminalResize, resolveTerminalCwd } from "./terminal-service.js";
 import { readWorkspaceContext } from "./workspace-context.js";
 import { searchWorkspaceFiles } from "./file-search.js";
-import { resolveLocalFile } from "./file-service.js";
+import { resolveLocalFile, resolvePreviewAsset } from "./file-service.js";
 import { resolveLocalImage } from "./image-service.js";
 import { createSidebarProjects } from "./sidebar-projects.js";
 import { LiveSessionStore } from "./live-session-service.js";
+import { PendingRequests } from "./pending-requests";
+import { loadAPNs } from "./apns-service";
 import {
   createPasswordSession,
   createStoredPassword,
@@ -55,6 +57,9 @@ const homeDir = process.env.HOME || process.cwd();
 const projectless = process.env.CODEX_WEBUI_PROJECTLESS === "true";
 const configuredReviewRoot = process.env.CODEX_WEBUI_REVIEW_ROOT || null;
 const ntfyTopic = process.env.CODEX_WEBUI_NTFY_TOPIC || null;
+const apns = loadAPNs(process.env);
+// Do not pass inline provider credentials to the app server or terminal.
+delete process.env.CODEX_WEBUI_APNS_PRIVATE_KEY;
 const ntfyUrl = (process.env.CODEX_WEBUI_NTFY_URL || "https://ntfy.sh").replace(/\/+$/, "");
 if (projectless && !configuredReviewRoot) {
   throw new Error("CODEX_WEBUI_REVIEW_ROOT is required when CODEX_WEBUI_PROJECTLESS=true");
@@ -71,6 +76,15 @@ const pending = new Map<number, { resolve: (value: any) => void; reject: (error:
 const reviewDiffs = new ReviewDiffStore();
 const sidebarProjects = createSidebarProjects(request);
 const liveSessions = new LiveSessionStore();
+const requests = new PendingRequests();
+const threadNames = new Map<string, string>();
+const turnSummaries = new Map<string, string>();
+function rememberPreview(cache: Map<string, string>, id: string, value: unknown) {
+  if (!apns || !id || typeof value !== "string") return;
+  cache.delete(id);
+  if (value) cache.set(id, value.slice(0, 420));
+  if (cache.size > 512) cache.delete(cache.keys().next().value!);
+}
 const threadPaths = new Map<string, string>();
 let codexSessionsRoot = resolve(homeDir, ".codex", "sessions");
 let seq = 1;
@@ -116,6 +130,9 @@ function startCodex() {
     connected = false;
     accountLoader.invalidate();
     reviewDiffs.clear();
+    requests.clear();
+    turnSummaries.clear();
+    threadNames.clear();
     broadcast({ type: "bridge/status", status: "disconnected", code, signal });
     for (const item of pending.values()) item.reject(new Error("Codex app-server exited"));
     pending.clear();
@@ -173,7 +190,7 @@ async function initialize() {
   if (typeof result?.codexHome === "string") codexSessionsRoot = resolve(result.codexHome, "sessions");
   sidebarProjects.invalidate();
   connected = true;
-  broadcast({ type: "bridge/status", status: "connected", info: result });
+  broadcast({ type: "bridge/status", status: "connected", requests: requests.snapshot(), info: result });
 }
 
 function handleCodex(message: any) {
@@ -187,10 +204,31 @@ function handleCodex(message: any) {
     }
   }
   if (message.id !== undefined && message.method) {
-    broadcast({ type: "codex/request", payload: message });
+    const request = requests.add(message);
+    if (request) {
+      void apns?.requested(request, threadNames.get(request.params.threadId))
+        .catch(() => console.error("[APNs] Request notification failed"));
+    }
+    if (request || !requests.has(message.id)) {
+      broadcast({ type: "codex/request", payload: request || message });
+    }
     return;
   }
   if (message.method) {
+    const p = message.params || {};
+    if (message.method === "serverRequest/resolved") requests.resolve(p.requestId, p.threadId);
+    if (message.method === "thread/closed") requests.end(p.threadId);
+    if (message.method === "thread/started") rememberPreview(threadNames, p.thread?.id, p.thread?.name);
+    if (message.method === "thread/name/updated") rememberPreview(threadNames, p.threadId, p.threadName ?? p.name ?? "");
+    if (message.method === "item/completed" && p.item?.type === "agentMessage") {
+      if (p.item.delivery === "async" && p.item.id && p.item.questions?.length) {
+        void apns?.requested({
+          method: "item/tool/requestUserInput", requestKey: "async:" + p.item.id,
+          params: { threadId: p.threadId, turnId: p.turnId,
+            questions: p.item.questions.map((q: any) => ({ question: q.title, isSecret: q.isSecret })) },
+        }, threadNames.get(p.threadId)).catch(() => console.error("[APNs] Question notification failed"));
+      } else rememberPreview(turnSummaries, p.turnId, p.item.text);
+    }
     if (message.method === "project/changed" || message.method === "thread/project/updated") sidebarProjects.invalidate();
     if (message.method === "account/updated") accountLoader.invalidate();
     if (message.method === "turn/diff/updated") reviewDiffs.record(message.params || {});
@@ -198,7 +236,13 @@ function handleCodex(message: any) {
     if (message.method === "item/completed" && message.params?.item?.type === "fileChange") {
       recordFileChangeDiff({ ...message.params, changes: message.params.item.changes });
     }
-    if (message.method === "turn/completed") notifyNtfyTurnCompleted(message.params || {});
+    if (message.method === "turn/completed") {
+      void notifyNtfyTurnCompleted(message.params || {});
+      requests.end(p.threadId, p.turn?.id);
+      void apns?.completed(p, threadNames.get(p.threadId), turnSummaries.get(p.turn?.id))
+        .catch(() => console.error("[APNs] Notification failed"));
+      turnSummaries.delete(p.turn?.id);
+    }
     broadcast({ type: "codex/notification", payload: message });
   }
 }
@@ -240,6 +284,7 @@ function recordReviewDiffsFromRpc(method: string, params: any, result: any) {
 function recordThreadPathsFromRpc(result: any) {
   const threads = [result?.thread, ...(Array.isArray(result?.data) ? result.data : [])].filter(Boolean);
   for (const thread of threads) {
+    if (thread?.cwd) rememberPreview(threadNames, thread.id, thread.name);
     if (typeof thread?.id === "string" && typeof thread?.path === "string") threadPaths.set(thread.id, thread.path);
   }
 }
@@ -286,14 +331,13 @@ async function dispatchBrowserMessage(message: any) {
       return rpcErrorPayload(id, error);
     }
   }
-  if (message?.type === "codex/response") {
-    if (!Number.isSafeInteger(message.requestId)) throw new Error("Invalid Codex request id");
-    sendRaw({ id: message.requestId, result: message.result });
-    return { type: "ack" };
-  }
-  if (message?.type === "codex/error") {
-    if (!Number.isSafeInteger(message.requestId)) throw new Error("Invalid Codex request id");
-    sendRaw({ id: message.requestId, error: message.error });
+  if (message?.type === "codex/response" || message?.type === "codex/error") {
+    const reply = message.type === "codex/error" ? { error: message.error } : { result: message.result };
+    const params = requests.answer(message.requestId, message.requestKey, () => {
+      if (!connected || !codex?.stdin.writable) throw new Error("Codex is disconnected");
+      sendRaw({ id: message.requestId, ...reply });
+    });
+    broadcast({ type: "codex/notification", payload: { method: "serverRequest/resolved", params } });
     return { type: "ack" };
   }
   if (message?.type === "ping") return { type: "pong" };
@@ -387,7 +431,14 @@ const mime: Record<string, string> = {
   ".json": "application/json; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon",
 };
 
-const clientConfig = { home: homeDir, defaultCwd, reviewRoot: reviewRoots[0], projectless };
+const clientConfig = {
+  home: homeDir, defaultCwd, reviewRoot: reviewRoots[0], projectless,
+  defaults: {
+    permissionMode: process.env.CODEX_WEBUI_DEFAULT_PERMISSION_MODE === "full-access" ? "full-access" : "default",
+    model: process.env.CODEX_WEBUI_DEFAULT_MODEL?.trim() || "",
+    effort: process.env.CODEX_WEBUI_DEFAULT_EFFORT?.trim() || "",
+  },
+};
 const versionedAssets = new Set(["/style.css", "/app.bundle.js", "/auth-bootstrap.js", "/favicon.svg"]);
 const assetVersions = new Map<string, { stamp: string; version: string }>();
 
@@ -522,6 +573,23 @@ const server = createServer(async (req, res) => {
     unauthorizedResponse(res);
     return;
   }
+  if (url.pathname === "/api/mobile/push") {
+    res.setHeader("cache-control", "no-store");
+    if (!apns) { res.writeHead(404); res.end(); return; }
+    if (req.method !== "PUT" && req.method !== "DELETE") {
+      res.writeHead(405, { allow: "PUT, DELETE" }); res.end(); return;
+    }
+    if (req.headers.origin || req.headers["content-type"]?.split(";")[0] !== "application/json") {
+      res.writeHead(403); res.end(); return;
+    }
+    let input;
+    try { input = await readJsonBody(req, 2048); }
+    catch { res.writeHead(400); res.end(); return; }
+    try { res.writeHead(apns.update(req.method, input)); }
+    catch { res.writeHead(503); }
+    res.end();
+    return;
+  }
   if (url.pathname === "/api/events") {
     if (req.method !== "GET") {
       res.writeHead(405, { "content-type": "application/json; charset=utf-8", allow: "GET" });
@@ -538,7 +606,7 @@ const server = createServer(async (req, res) => {
     res.flushHeaders?.();
     res.write("retry: 1000\n\n");
     sseClients.add(res);
-    res.write(`data: ${JSON.stringify({ type: "bridge/status", status: connected ? "connected" : "connecting" })}\n\n`);
+    res.write(`data: ${JSON.stringify({ type: "bridge/status", status: connected ? "connected" : "connecting", requests: requests.snapshot() })}\n\n`);
     req.on("close", () => sseClients.delete(res));
     return;
   }
@@ -552,7 +620,7 @@ const server = createServer(async (req, res) => {
       const payload = await readJsonBody(req);
       const message = url.pathname === "/api/rpc"
         ? { type: "rpc", id: payload.id, method: payload.method, params: payload.params || {} }
-        : { type: payload.error ? "codex/error" : "codex/response", requestId: payload.requestId, result: payload.result, error: payload.error };
+        : { type: payload.error ? "codex/error" : "codex/response", requestId: payload.requestId, requestKey: payload.requestKey, result: payload.result, error: payload.error };
       const reply = await dispatchBrowserMessage(message);
       res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
       res.end(JSON.stringify(reply));
@@ -564,7 +632,7 @@ const server = createServer(async (req, res) => {
   }
   if (url.pathname === "/api/health") {
     res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-    res.end(JSON.stringify({ ok: true, codex: connected, version: "0.2.0" }));
+    res.end(JSON.stringify({ ok: true, codex: connected, version: "0.2.0", apns: !!apns }));
     return;
   }
   if (url.pathname === "/api/config") {
@@ -640,18 +708,25 @@ const server = createServer(async (req, res) => {
     }
     return;
   }
-  if (url.pathname === "/api/files/download") {
+  if (url.pathname === "/api/files/download" || url.pathname === "/api/files/preview-asset") {
     if (req.method !== "GET") {
       res.writeHead(405, { "content-type": "application/json; charset=utf-8", allow: "GET", "cache-control": "no-store" });
       res.end(JSON.stringify({ error: "Method not allowed" }));
       return;
     }
     try {
-      const file = resolveLocalFile(url.searchParams.get("path"), {
+      const options = {
         cwd: url.searchParams.get("cwd") || defaultCwd,
         home: homeDir,
         allowedRoots: fileRoots,
-      });
+      };
+      const entry = url.searchParams.get("path");
+      const file = url.pathname === "/api/files/preview-asset"
+        ? resolvePreviewAsset(entry, url.searchParams.get("asset"), options)
+        : resolveLocalFile(entry, options);
+      if (/^\.env(?:\.|$)|\.p8$/i.test(file.filename) || file.path === apns?.config.file) {
+        throw new Error("File unavailable");
+      }
       res.writeHead(200, {
         "content-type": "application/octet-stream",
         "content-length": String(file.size),
@@ -854,7 +929,7 @@ server.on("upgrade", (req, socket, head) => {
 });
 wss.on("connection", (client) => {
   clients.add(client);
-  client.send(JSON.stringify({ type: "bridge/status", status: connected ? "connected" : "connecting" }));
+  client.send(JSON.stringify({ type: "bridge/status", status: connected ? "connected" : "connecting", requests: requests.snapshot() }));
   client.on("message", (raw) => {
     try { handleClient(client, JSON.parse(String(raw))); }
     catch (error) { client.send(JSON.stringify({ type: "rpc/error", error: String(error) })); }

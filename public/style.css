@@ -682,7 +682,17 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 .thread-item .thread-working-spinner{position:absolute;left:12px;width:12px;height:12px}
 .thread-working-spinner[hidden]{display:none}
 .thread-delete{display:flex;align-items:center;justify-content:center;width:22px;height:22px;flex:0 0 22px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--app-text-secondary);opacity:0;cursor:pointer}
-.thread-item:hover .thread-delete,.thread-item:focus-within .thread-delete{opacity:1}
+@media(hover:hover) and (pointer:fine){.thread-item:hover .thread-delete{opacity:1}}
+.thread-item:focus-within .thread-delete{opacity:1}
+.mobile-device .thread-item:not(.active) .thread-delete{display:none}
+.mobile-device .thread-item.active .thread-delete{opacity:1;width:38px;height:42px;flex-basis:38px;color:var(--app-text-secondary)}
+.mobile-device #deleteThreadDialog p{overflow-wrap:anywhere;font-size:14px;line-height:1.5}
+.mobile-device #deleteThreadDialog .permission-confirm-actions{margin-top:18px}
+.mobile-device #deleteThreadDialog button{min-height:42px}
+.mobile-device #deleteThreadDialog button.danger{background:#bd3035;color:#fff}
+.mobile-device .thread-item,.mobile-device .sidebar-project-row{height:42px;touch-action:manipulation}
+.mobile-device .sidebar-project-threads.expanded{max-height:calc(var(--sidebar-thread-count,1)*42px)}
+.mobile-device .sidebar-project-row .sidebar-project-chevron{opacity:.65}
 .thread-delete:hover,.thread-delete:focus-visible{background:var(--app-hover);color:var(--danger)}
 .thread-delete .icon-slot,.thread-delete svg{width:14px;height:14px}
 .thread-name{font-size:14px;line-height:20px}
@@ -881,3 +891,69 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
   /* Indicators remain as static shapes and localized status text. */
   *,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
 }
+
+/* Conversation accents and syntax tokens follow the WebUI color scheme. */
+.message-text, .prompt-highlight {
+  --syntax-keyword:#8b31b1; --syntax-number:#a24508; --syntax-title:#1255b2;
+  --syntax-string:#06674e; --syntax-comment:#5c6879; --syntax-name:#a82752;
+}
+@media (prefers-color-scheme:dark) {
+  .message-text, .prompt-highlight {
+    --syntax-keyword:#d3a2ff; --syntax-number:#ffb878; --syntax-title:#80bbff;
+    --syntax-string:#8ce2bf; --syntax-comment:#9baac0; --syntax-name:#ff91a6;
+  }
+}
+.message-text :not(pre) > code {color:var(--syntax-title);background:color-mix(in srgb,var(--syntax-title) 9%,transparent)}
+.message-text li::marker {color:var(--syntax-title)}
+.message-text blockquote {border-inline-start:3px solid var(--syntax-title);background:color-mix(in srgb,var(--syntax-title) 6%,transparent);padding:8px 14px;border-radius:0 8px 8px 0}
+.message-text :is(.hljs-keyword,.hljs-selector-tag,.hljs-meta,.hljs-doctag) {color:var(--syntax-keyword)}
+.message-text :is(.hljs-number,.hljs-literal,.hljs-symbol,.hljs-type,.hljs-built_in) {color:var(--syntax-number)}
+.message-text :is(.hljs-title,.hljs-attr,.hljs-attribute,.hljs-section,.hljs-selector-class) {color:var(--syntax-title)}
+.message-text :is(.hljs-string,.hljs-regexp,.hljs-addition,.hljs-link) {color:var(--syntax-string)}
+.message-text :is(.hljs-name,.hljs-variable,.hljs-deletion,.hljs-selector-id) {color:var(--syntax-name)}
+.message-text :is(.hljs-comment,.hljs-quote) {color:var(--syntax-comment);font-style:italic}
+
+.question-card{display:grid;gap:16px;min-width:0;margin:14px 0;padding:16px;border-radius:18px;border:1px solid var(--app-border-default);background:var(--app-input);overflow-wrap:anywhere;color:var(--app-text)}
+.question-card fieldset{margin:0;padding:0;min-width:0;border:none}
+.question-card legend{padding:0;font-size:13px;font-weight:600;color:var(--app-link)}
+.question-card p{margin:6px 0 10px;font-weight:500;white-space:pre-wrap}
+.question-card label{display:flex;gap:10px;align-items:baseline;padding:10px;border-radius:12px;border:1px solid var(--app-border-default);cursor:pointer;margin-top:6px}
+.question-card label:has(:checked){border-color:#4387ee;background:color-mix(in srgb,#4387ee 9%,transparent)}
+.question-card small{display:block;color:var(--app-text-secondary);margin-top:4px}
+.question-card input[type=radio]{accent-color:#286cdc;flex-shrink:0}
+.question-card :is(textarea,input[type=password]){box-sizing:border-box;width:100%;background:var(--app-main);color:inherit;font:inherit;font-size:16px;margin-top:8px;padding:10px;border:1px solid var(--app-border-default);border-radius:10px;resize:vertical}
+.question-card button{justify-self:end;padding:0 18px;min-height:42px;color:white;font-weight:600;border-radius:24px;background:#155cca}
+.question-card button:disabled{opacity:.6}
+
+.user-message .question-reply{border-inline-start:3px solid var(--app-link);padding-inline-start:11px;white-space:pre-wrap}
+.user-message .question-reply:not(:last-child){margin-bottom:12px}
+.user-message .question-reply small{display:block;color:var(--app-text-secondary);margin-bottom:5px;font-size:.9em}
+.user-message .question-reply strong{font-weight:550}
+.user-turn[hidden],.assistant-response[hidden],.question-card[hidden],.question-card [hidden]{display:none!important}
+
+/* Markdown source in the composer. Color only, so glyph positions stay native. */
+.prompt-editor{position:relative;min-width:0}
+.prompt-editor :is(#prompt,.prompt-highlight){white-space:pre-wrap;overflow-wrap:break-word;word-break:normal;tab-size:8;letter-spacing:normal;word-spacing:normal;font-kerning:none;font-variant-ligatures:none}
+.prompt-editor #prompt{position:relative;caret-color:var(--mobile-blue,var(--app-text))}
+.prompt-highlight{position:absolute;inset:0;overflow:hidden;pointer-events:none;user-select:none;-webkit-user-select:none;color:var(--app-text)}
+.prompt-highlight.trailing-newline::after{content:"\200b"}
+.prompt-highlight:not([hidden])+#prompt{color:transparent}
+.prompt-highlight:not([hidden])+#prompt::selection{background:rgba(64,142,255,.3);color:transparent}
+.prompt-highlight .hljs-quote{color:var(--app-link)}
+.prompt-highlight :is(.hljs-section,.hljs-bullet,.hljs-symbol,.hljs-name){color:var(--syntax-title)}
+.prompt-highlight :is(.hljs-strong,.hljs-attr){color:var(--syntax-keyword)}
+.prompt-highlight :is(.hljs-emphasis,.hljs-literal){color:var(--syntax-number)}
+.prompt-highlight :is(.hljs-code,.hljs-string){color:var(--syntax-string)}
+.prompt-highlight .hljs-link{color:var(--syntax-name)}
+@media(forced-colors:active){
+  .prompt-highlight{display:none}
+  .prompt-highlight:not([hidden])+#prompt{color:CanvasText}
+}
+
+/* Keep the same thread list mounted as a fixed column on wide app windows. */
+html.mobile-device.mobile-wide{--sidebar-w:clamp(210px,29vw,260px)}
+.mobile-device.mobile-wide .topbar{grid-template-columns:var(--sidebar-w) minmax(0,1fr) auto}
+.mobile-device.mobile-wide .sidebar{position:relative;inset:auto;z-index:auto;width:var(--sidebar-w);visibility:visible;transform:none;transition:none}
+.mobile-device.mobile-adaptive .app-shell,.mobile-device.mobile-adaptive .topbar{transition:none}
+.mobile-device.mobile-wide .mobile-sidebar-toggle,.mobile-device.mobile-wide .sidebar-backdrop{display:none}
+.mobile-device.mobile-wide .sidebar-search-panel{width:calc(var(--sidebar-w) - 16px)}

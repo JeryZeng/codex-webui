@@ -72,7 +72,13 @@ beforeAll(async () => {
   proc = spawn({
     cmd: ["bun", "run", "server.ts"],
     cwd: ROOT,
-    env: { ...process.env, PORT: String(port), HOST: "127.0.0.1", CODEX_WEBUI_PASSWORD: "", CODEX_WEBUI_ACCESS_TOKEN: "integration-access-token" },
+    env: {
+      ...process.env, PORT: String(port), HOST: "127.0.0.1", CODEX_WEBUI_PASSWORD: "", CODEX_WEBUI_ACCESS_TOKEN: "integration-access-token",
+      // An integration turn must never notify real devices configured in .env.local.
+      CODEX_WEBUI_APNS_TEAM_ID: "", CODEX_WEBUI_APNS_KEY_ID: "", CODEX_WEBUI_APNS_TOPIC: "",
+      CODEX_WEBUI_APNS_ENVIRONMENT: "", CODEX_WEBUI_APNS_KEY_FILE: "", CODEX_WEBUI_APNS_PRIVATE_KEY: "",
+      CODEX_WEBUI_APNS_DEVICES_FILE: "", CODEX_WEBUI_NTFY_TOPIC: "",
+    },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -111,6 +117,13 @@ afterAll(async () => {
 });
 
 describe("Codex WebUI app-server bridge", () => {
+  test("push registration requires authorization and stays off without a provider", async () => {
+    const url = `http://127.0.0.1:${port}/api/mobile/push`;
+    const headers = { host: "codex.example.com", "content-type": "application/json" };
+    expect((await fetch(url, { method: "PUT", headers, body: "{}" })).status).toBe(401);
+    expect((await fetch(url, { method: "PUT", headers: { ...headers, authorization }, body: "{}" })).status).toBe(404);
+  });
+
   test("requires authentication when a reverse proxy supplies a non-localhost host", async () => {
     const denied = await fetch(`http://127.0.0.1:${port}/api/health`, { headers: { host: "codex.example.com" } });
     expect(denied.status).toBe(401);

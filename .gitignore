@@ -18,3 +18,7 @@ browser-smoke.png
 mobile-layout.png
 surfaces-*.png
 /tmp/
+
+*.p8
+*.p12
+*.mobileprovision

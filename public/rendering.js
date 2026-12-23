@@ -1,3 +1,4 @@
+import { highlightCode } from "./code-highlight.js";
 import { marked } from "marked";
 import katex from "katex";
 import createDOMPurify from "dompurify";
@@ -219,10 +220,11 @@ const renderFormula = (formula, displayMode, protectedBlocks) => stash(
 );
 
 function renderMath(source, protectedBlocks = []) {
-  let text = source.replace(/```([\w+-]*)\n([\s\S]*?)```/g, (_, lang, code) => stash(
-    protectedBlocks,
-    `<pre><code class="language-${escapeHtml(lang || "text")}">${escapeHtml(code.replace(/\n$/, ""))}</code></pre>`,
-  ));
+  let text = source.replace(/(```|~~~)[ \t]*([\w+#.-]*)[^\n`]*\r?\n([\s\S]*?)\1/g, (_, fence, lang, raw) => {
+    const code = raw.replace(/\r?\n$/, "");
+    const content = highlightCode(code, lang.toLowerCase()) ?? escapeHtml(code);
+    return stash(protectedBlocks, `<pre><code class="language-${escapeHtml(lang || "text")}">${content}</code></pre>`);
+  });
   text = text.replace(/`([^`\n]+)`/g, (_, code) => stash(protectedBlocks, `<code>${escapeHtml(code)}</code>`));
   // Codex also emits \(...\) and \[...\], which Markdown would otherwise strip the
   // backslashes from. Stash them before parsing so KaTeX owns the formula. A leading

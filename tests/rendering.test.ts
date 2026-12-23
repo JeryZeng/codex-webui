@@ -7,7 +7,8 @@ describe("assistant Markdown and LaTeX rendering", () => {
     expect(html).toContain("<h2>Result</h2>");
     expect(html).toContain("<li>one</li>");
     expect(html).toContain('class="language-ts"');
-    expect(html).toContain("const x = 1 &lt; 2;");
+    expect(html).toContain('<span class="hljs-keyword">const</span>');
+    expect(html.replace(/<[^>]+>/g, "")).toContain("const x = 1 &lt; 2;");
   });
 
   test("renders inline and display LaTeX with KaTeX markup", () => {
@@ -135,4 +136,14 @@ describe("assistant Markdown and LaTeX rendering", () => {
     ]);
     expect(renderItemImages({ type: "imageGeneration", src: "https://example.com/generated" })).toContain('data-image-src="https://example.com/generated"');
   });
+});
+
+test("code fences highlight known languages and keep markup inert", () => {
+  for (const lang of ["js", "swift", "python", "unknown", ""]) {
+    const html = renderAssistantMarkdown("```" + lang + "\nconst x = '<img src=x>';// comment\n```");
+    expect(html).not.toContain("<img");
+    expect(html.replace(/<[^>]+>/g, "")).toContain("&lt;img");
+    if (lang === "unknown") expect(html).not.toContain("hljs-");
+    else expect(html).toContain("hljs-");
+  }
 });

@@ -4,6 +4,12 @@ export const LOCALE_PREFERENCES = Object.freeze(["system", "zh-CN", "en"]);
 const ZH_CN = Object.create(null);
 
 Object.assign(ZH_CN, {
+  "Waiting for your answer": "等待你回答",
+  "Other answer": "其他回答",
+  "Type your answer": "请输入回答",
+  "Submit answers": "提交回答",
+  "Request expired or already answered": "请求已过期或已处理",
+  "Could not open this conversation": "无法打开此会话",
   "Only loaded messages are included.": "仅显示已加载消息中的结果。",
   "Load earlier messages": "加载更早的消息",
   "Loading earlier messages…": "正在加载更早的消息…",

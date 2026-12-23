@@ -1,3 +1,5 @@
+import { questionForm, asyncQuestions, parseQuestionReply, renderQuestionReply, formatQuestionReply } from "./question-form.js";
+import { attachPromptHighlight } from "./prompt-highlight.js";
 import { DEFAULT_TURN_PAGE_SIZE, applyComposerSuggestion, createLatestRequestGate, filterAppModels, getComposerAutocomplete, resolveComposerPlaceholder, selectModelState } from './ui-core.js';
 import { agentMessageText, localDownloadUrl, renderAssistantMarkdown, renderFileMarkdown, renderItemImages } from './rendering.js';
 import { codexIcon, hydrateCodexIcons } from './codex-icons.js';
@@ -63,7 +65,7 @@ function connectSse(){
   state.transport='sse';state.connected=false;setStatus('connecting','Connecting to Codex');syncTurnWorkingIndicator();
   const events=new EventSource('/api/events');state.events=events;
   events.onmessage=event=>{try{handle(JSON.parse(event.data))}catch{}};
-  events.onerror=()=>{if(state.events===events&&!state.connected)setStatus('connecting','Connecting to Codex')};
+  events.onerror=()=>{if(state.events===events){state.connected=false;setStatus('connecting','Connecting to Codex')}};
 }
 function fallbackToSse(ws){
   if(state.transport==='sse'||(ws&&state.ws!==ws))return;
@@ -91,14 +93,17 @@ function rpc(method,params={}){
   if(state.ws?.readyState===WebSocket.OPEN){try{state.ws.send(JSON.stringify({type:'rpc',id,method,params}));return new Promise((resolve,reject)=>state.pending.set(id,{resolve,reject}))}catch{fallbackToSse(state.ws);return Promise.reject(transportSwitchError())}}
   return Promise.reject(transportSwitchError());
 }
-function respondToCodex(requestId,result,error){
+function respondToCodex(requestId,result,error,requestKey){
+  if(requestKey)return postBridge('/api/codex/respond',{requestId,result,error,requestKey});
   if(state.transport==='sse')return postBridge('/api/codex/respond',{requestId,result,error});
   if(state.ws?.readyState===WebSocket.OPEN){try{state.ws.send(JSON.stringify(error?{type:'codex/error',requestId,error}:{type:'codex/response',requestId,result}));return Promise.resolve()}catch{fallbackToSse(state.ws);return Promise.reject(transportSwitchError())}}
   return Promise.reject(transportSwitchError());
 }
 function handle(message){
   if(message.type==='bridge/status'){
-    if(message.status==='connected'){const shouldLoad=!state.connected;state.connected=true;setStatus('connected','Codex connected');if(shouldLoad){syncTurnWorkingIndicator();loadInitial();requestTaskNotifyPermission()}}
+    if(Array.isArray(message.requests))restoreRequests(message.requests);
+    if(message.status==='disconnected')restoreRequests([]);
+    if(message.status==='connected'){const shouldLoad=!state.connected;state.connected=true;setStatus('connected','Codex connected');if(shouldLoad){syncTurnWorkingIndicator();loadInitial().finally(()=>{if(state.connected)mobileState('ready')});requestTaskNotifyPermission()}}
     else{state.connected=false;setStatus('connecting','Connecting to Codex');syncTurnWorkingIndicator()}
     return;
   }
@@ -110,6 +115,7 @@ function handle(message){
   if(message.type==='codex/request') onServerRequest(message.payload);
 }
 function setStatus(kind,text){
+  if(kind!=='connected')mobileState('offline');
   const hint=$('#bridgeStatus');
   if(kind==='connecting'){
     if(hint.getAttribute('aria-busy')!=='true')beginPending(hint);
@@ -222,7 +228,7 @@ function reasoningLabel(value){return t(reasoningLabels[value]||String(value||'M
 function modelDisplay(model,stripPrefix=false){const value=String(model?.displayName||model?.model||state.selectedModel||'Select model').trim();if(!stripPrefix)return value;return value.replace(/^GPT-/i,'').trim()||value}
 function selectedModel(){return state.models.find(x=>x.model===state.selectedModel)}
 function renderModels(){
-  const saved=localStorage.getItem('codex-webui-model'),selection=selectModelState(state.models,saved);state.selectedModel=selection.model;
+  const saved=localStorage.getItem('codex-webui-model'),selection=selectModelState(state.models,saved,state.config.defaults);state.selectedModel=selection.model;
   updateEfforts(selection.effort);syncModelLabel();renderModelMenuMain();
 }
 function chooseModel(model,keepOpen=false){const previous=$('#effortSelect').value;state.selectedModel=model;localStorage.setItem('codex-webui-model',model);updateEfforts(previous);syncModelLabel();if(keepOpen)renderModelMenuMain();else closeModelMenu();toast(`Model: ${modelDisplay(selectedModel())}`)}
@@ -266,7 +272,7 @@ const TASK_NOTIFY_STORAGE_KEY='codex-webui-task-notify';
 function taskNotifyEnabled(){return localStorage.getItem(TASK_NOTIFY_STORAGE_KEY)!=='false'}
 function syncTaskNotifySettings(){const toggle=$('#settingsTaskNotifyToggle');if(toggle)toggle.checked=taskNotifyEnabled()&&Notification.permission!=='denied'}
 async function setTaskNotifyEnabled(enabled){const on=Boolean(enabled);localStorage.setItem(TASK_NOTIFY_STORAGE_KEY,String(on));if(on&&'Notification'in window&&Notification.permission==='default'){try{await Notification.requestPermission()}catch{}}syncTaskNotifySettings();if(on&&Notification.permission==='denied')toast(t('Browser notifications are blocked'))}
-function maybeNotifyTaskCompleted(p){if(!taskNotifyEnabled())return;if(!('Notification'in window)||Notification.permission!=='granted')return;if(document.hasFocus()&&!document.hidden)return;const thread=state.threads.find(x=>x.id===p.threadId),title=thread?.name||t('Task completed');try{new Notification(t('Task completed'),{body:title,tag:`codex-turn-${p.turn?.id||Date.now()}`})}catch{}}
+function maybeNotifyTaskCompleted(p){if(!taskNotifyEnabled())return;if(!('Notification'in window)||Notification.permission!=='granted')return;if(document.hasFocus()&&!document.hidden)return;const thread=state.threads.find(x=>x.id===p.threadId),title=thread?.name||t('Task completed');try{new Notification(t('Task completed'),{body:title,tag:`codex-turn-${p.turn?.id||Date.now()}`,data:{threadId:p.threadId,status:p.turn?.status}})}catch{}}
 function requestTaskNotifyPermission(){if(taskNotifyEnabled()&&'Notification'in window&&Notification.permission==='default')Notification.requestPermission().catch(()=>{})}
 function syncPermissionControl(){normalizePermissionMode();const selected=selectedPermission();$('#modeButton .control-label').textContent=t(state.planMode?'Plan mode':selected.label);$('#modeButton').classList.toggle('active',state.planMode||state.permissionMode!=='default');if($('#settingsPermissionValue'))$('#settingsPermissionValue').textContent=t(selected.label);syncPermissionSettings();renderPermissionMenu()}
 function setPermissionMode(mode){if(!permissionModeAvailable(mode))return;const selected=permissionModeDefinition(mode);state.permissionMode=mode;localStorage.setItem('codex-webui-permission-mode',mode);syncPermissionControl();closePermissionMenu();toast(selected.label)}
@@ -284,13 +290,15 @@ function refreshComposerPlaceholder(){const followUpType=state.active?(state.act
 function setWorkspace(path){const name=path.split('/').filter(Boolean).at(-1)||path,resolved=path.replace(/^~/,state.config.home);workspaceContextRequestGate.next();state.projectless=false;state.workspaceContext={cwd:resolved,project:name,environment:'Local',branch:null};$('#projectPath').textContent=shortPath(path);$('#projectName').textContent=name;localStorage.setItem('codex-webui-project',path);syncProjectControl();if(!state.active)showEmpty();if(!$('#summaryPanel').hidden)syncSummaryPanel();syncWorkspaceContext(resolved);if(state.connected)loadPermissionProfiles();renderSideFiles()}
 function setProjectless(){workspaceContextRequestGate.next();state.projectless=true;state.workspaceContext=null;$('#projectPath').textContent='~';$('#projectName').textContent=t('Tasks');localStorage.setItem('codex-webui-project','~');syncProjectControl();if(!state.active){$('#threadPath').textContent='';showEmpty()}if(!$('#summaryPanel').hidden)syncSummaryPanel();if(state.connected)loadPermissionProfiles();renderSideFiles()}
 function resetReviewState(){state.turnDiffs.clear();state.activeReview=null;reviewPatchState='undo';$('#reviewTab').hidden=true;if(!$('#reviewPanelContent').hidden)setSidePanelView('launcher','New tab');renderChanges()}
+const answeredQuestions = new Map();
 function clearConversationRuntime(){
+  answeredQuestions.clear();
   stopHistoryAnchor();
   clearHistoryControls();
   historyScrollTop=0;
   readingHistory=false;
   for(const animation of state.motion.values())animation?.destroy?.();state.items.clear();state.turns.clear();state.activities.clear();state.activityItems.clear();state.sideTasks.clear();state.dividers.clear();state.motion.clear();state.requestCards.clear();renderSideTasks()}
-function rememberActiveThread(id){if(id)localStorage.setItem(ACTIVE_THREAD_STORAGE_KEY,String(id));else localStorage.removeItem(ACTIVE_THREAD_STORAGE_KEY)}
+function rememberActiveThread(id){mobileState("active",id);if(id)localStorage.setItem(ACTIVE_THREAD_STORAGE_KEY,String(id));else localStorage.removeItem(ACTIVE_THREAD_STORAGE_KEY)}
 function startNewTask(){
   const wasReading=Boolean(state.active||$('#conversation').getAttribute('aria-busy')==='true');
   setMobileSidebarOpen(false);
@@ -328,10 +336,22 @@ function currentSidebarProjectKey(){
   return current?sidebarProjectKey(current):cwd;
 }
 function saveSidebarProjectExpansion(){localStorage.setItem(SIDEBAR_PROJECT_EXPANSION_KEY,JSON.stringify(sidebarProjectExpansion))}
+function confirmThreadDeletion(message){
+  if(!document.documentElement.classList.contains('mobile-device'))return confirm(message);
+  const dialog=$('#deleteThreadDialog');
+  if(dialog.open)return false;
+  $('#deleteThreadMessage').textContent=message;
+  dialog.returnValue='cancel';
+  dialog.showModal();
+  return new Promise(resolve=>{
+    dialog.addEventListener('close',()=>resolve(dialog.returnValue==='delete'),{once:true});
+  });
+}
 async function deleteThread(thread){
   if(!thread?.id)return;
   const title=titleOf(thread);
-  if(!confirm(t('Delete “{title}”? This permanently deletes the thread and its descendants.',{title})))return;
+  const message=t('Delete “{title}”? This permanently deletes the thread and its descendants.',{title});
+  if(!await confirmThreadDeletion(message))return;
   try{
     await rpc('thread/delete',{threadId:thread.id});
     const wasActive=state.active?.id===thread.id;
@@ -371,7 +391,32 @@ function updateSidebarThreadActivity(method,params){
   syncThreadWorkingRow(document.querySelector(`.thread-item[data-id="${CSS.escape(threadId)}"]`),status);
   threadListSignature='';
 }
+// Replacing a pressed row can lose the click or send a tap to the new row
+// under the finger. Keep native click and scroll handling, deferring only paint.
+let sidebarPointer=null,sidebarPaintPending=false,sidebarReleaseTimer;
+function finishSidebarPress(){
+  clearTimeout(sidebarReleaseTimer);
+  sidebarPointer=null;
+  if(sidebarPaintPending)renderThreads();
+}
+$('#threadList').addEventListener('pointerdown',event=>{
+  if(!event.isPrimary||event.button!==0)return;
+  clearTimeout(sidebarReleaseTimer);
+  sidebarPointer=event.pointerId;
+});
+$('#threadList').addEventListener('click',finishSidebarPress);
+window.addEventListener('pointerup',event=>{
+  if(event.pointerId!==sidebarPointer)return;
+  // No click follows a release outside the list or a cancelled long press.
+  sidebarReleaseTimer=setTimeout(finishSidebarPress,450);
+},true);
+window.addEventListener('pointercancel',event=>{
+  if(event.pointerId===sidebarPointer)finishSidebarPress();
+},true);
+window.addEventListener('blur',finishSidebarPress);
 function renderThreads(){
+  if(sidebarPointer!==null){sidebarPaintPending=true;return}
+  sidebarPaintPending=false;
   const list=$('#threadList'),q=$('#threadSearch').value.trim().toLowerCase(),groups=new Map;
   const focused=list.contains(document.activeElement)?document.activeElement:null;
   const rowId=focused?.closest('.thread-item')?.dataset.id,wasDelete=focused?.classList.contains('thread-delete');
@@ -654,6 +699,7 @@ async function openThread(id,fallbackSummary=null){
     renderHeader();
     renderThreads();
     paintReadHistory(thread,root);
+    renderPendingRequests();
     addHistoryControl(id,result.nextCursor);
     revealScene(root);
     scrollOpenedThreadToBottom();
@@ -724,6 +770,7 @@ function renderTurn(turn,root=$('#conversation'),preserveItems=null){
     const el=upsertItem(item,turn.id,root,false,steering);
     if(el)events?.add(el);
   }
+  syncAsyncQuestions(turn.id, turn.status==='inProgress');
   if(stream&&!preserveItems)reconcileTurnStream(turn.id,stream,events);
   syncWorkedForDivider(turn.id,turnDurationMs(turn));
 }
@@ -749,6 +796,20 @@ function imageCwd(item={}){return item.cwd||state.active?.cwd||state.config.defa
 function sideTaskStatus(item,threadId){const agent=item.agentsStates?.[threadId];if(agent?.status)return agent.status;if(item.type==='subAgentActivity')return item.kind==='interrupted'?'interrupted':'running';return item.status==='failed'?'errored':item.status==='completed'?'completed':'running'}
 function updateSideTasks(item){if(item.type==='collabAgentToolCall'){for(const threadId of item.receiverThreadIds||[]){const previous=state.sideTasks.get(threadId)||{};state.sideTasks.set(threadId,{...previous,threadId,prompt:item.prompt||previous.prompt||'',model:item.model||previous.model||'',reasoningEffort:item.reasoningEffort||previous.reasoningEffort||'',status:sideTaskStatus(item,threadId),message:item.agentsStates?.[threadId]?.message||previous.message||''})}}else if(item.type==='subAgentActivity'){const previous=state.sideTasks.get(item.agentThreadId)||{};state.sideTasks.set(item.agentThreadId,{...previous,threadId:item.agentThreadId,agentPath:item.agentPath||previous.agentPath||'',status:sideTaskStatus(item,item.agentThreadId)})}renderSideTasks()}
 function renderSideTasks(){const list=$('#sideTaskList');if(!list)return;list.innerHTML='';for(const task of state.sideTasks.values()){const button=document.createElement('button');button.type='button';button.className='side-task-card';button.dataset.threadId=task.threadId;button.innerHTML=`${codexIcon('messageSquare')}<span class="side-task-copy"><strong>${escapeHtml(task.agentPath||task.model||'Side task')}</strong><small>${escapeHtml(task.message||task.prompt||task.threadId)}</small></span><span class="side-task-status ${escapeHtml(task.status||'running')}">${escapeHtml(task.status||'running')}</span>`;button.onclick=async()=>{button.disabled=true;button.setAttribute('aria-busy','true');await openThread(task.threadId,{id:task.threadId,name:task.agentPath||task.model||'Side task',preview:task.prompt||task.message||'',cwd:state.active?.cwd||state.config.defaultCwd,source:'local',sideTask:true});if(button.isConnected){button.disabled=false;button.removeAttribute('aria-busy')}};list.append(button)}if(!state.sideTasks.size)list.innerHTML='<div class="side-task-empty">Side tasks started by this chat will appear here.</div>';const summary=$('#summarySideTasks');if(summary)summary.textContent=state.sideTasks.size?`${state.sideTasks.size} side task${state.sideTasks.size===1?'':'s'}`:'No side tasks'}
+function syncAsyncQuestions(turnId,active=turnId===activeTurnId()){
+  const turn=state.turns.get(turnId);
+  if(!turn)return;
+  for(const card of turn.querySelectorAll('form[data-question-ids]')){
+    const ids=JSON.parse(card.dataset.questionIds);
+    const resolved=ids.every(id=>answeredQuestions.has(id))||card.dataset.sent==='true';
+    const disabled=resolved||!active;
+    for(const field of card.querySelectorAll('fieldset'))field.disabled=disabled;
+    const button=card.querySelector('button');
+    button.hidden=disabled;
+    card.hidden=resolved;
+    card.closest('.assistant-response').hidden=resolved;
+  }
+}
 function upsertItem(item,turnId,root=$('#conversation'),live=true,steering){
   if(item.type==='reasoning'){
     const previous=state.activityItems.get(turnId)?.get(String(item.id));
@@ -790,9 +851,39 @@ function upsertItem(item,turnId,root=$('#conversation'),live=true,steering){
   }
   if(item.type==='userMessage'){
     if(steering!==undefined&&steering!==(el.parentElement!==root))placeUserMessage(el,turnId,root,steering);
-    el.querySelector('.user-message').textContent=textFromInput(item.content);
+    const body=el.querySelector('.user-message'),text=textFromInput(item.content);
+    const reply=parseQuestionReply(text);
+    if(reply){
+      renderQuestionReply(body,reply,answeredQuestions,item.id);
+      syncAsyncQuestions(turnId);
+    }else body.textContent=text;
+
   }
-  if(item.type==='agentMessage'){const timeline=ensureTurnTimeline(turnId,root),body=el.querySelector('.message-text'),text=agentMessageText(item,body.dataset.raw??''),cwd=imageCwd(item);placeAgentMessage(el,item,timeline);body.dataset.raw=text;body.innerHTML=renderAssistantMarkdown(text,{cwd})+renderItemImages(item,{cwd,className:'message-image-grid structured-message-images',excludeText:text});syncWorkedForDivider(turnId)}
+  const questions=item.type==='agentMessage'&&asyncQuestions(item);
+  if(questions){
+    const timeline=ensureTurnTimeline(turnId,root);
+    placeAgentMessage(el,{phase:'commentary'},timeline);
+    const body=el.querySelector('.message-text');
+    if(!body.dataset.asyncQuestion){
+      body.dataset.asyncQuestion=item.id;
+      body.replaceChildren();
+      const card=questionForm(questions,t,async result=>{
+        if(!body.isConnected||turnId!==activeTurnId())return;
+        const threadId=state.active.id;
+        try{
+          const text=formatQuestionReply(questions,result);
+          await rpc('turn/steer',{threadId,expectedTurnId:turnId,input:[{type:'text',text}]});
+          if(!body.isConnected||threadId!==state.active?.id)return;
+          card.dataset.sent='true';
+          syncAsyncQuestions(turnId);
+          scheduleActiveThreadSync(0);
+        }catch(error){toast(t(threadInputErrorMessage(error)),5200)}
+      });
+      card.dataset.questionIds=JSON.stringify(questions.map(q=>q.id));
+      body.append(card);
+    }
+    syncAsyncQuestions(turnId);
+  }else if(item.type==='agentMessage'){const timeline=ensureTurnTimeline(turnId,root),body=el.querySelector('.message-text'),text=agentMessageText(item,body.dataset.raw??''),cwd=imageCwd(item);placeAgentMessage(el,item,timeline);body.dataset.raw=text;body.innerHTML=renderAssistantMarkdown(text,{cwd})+renderItemImages(item,{cwd,className:'message-image-grid structured-message-images',excludeText:text});syncWorkedForDivider(turnId)}
   if(item.type==='imageGeneration'){const html=renderItemImages(item,{cwd:imageCwd(item),className:'generated-image-grid'});el.innerHTML=html||`<div class="generated-image-pending ${item.status==='inProgress'?'loading-shimmer':''}">${item.status==='failed'?'Image generation failed':'Generating image'}</div>`}
   if(item.type==='fileChange'){for(const ch of item.changes||[]){const path=ch.path||ch.filePath||'Changed file';state.changes.set(path,ch)}syncTurnReviewFromItems(turnId);renderChanges()}
   if(item.type==='collabAgentToolCall'||item.type==='subAgentActivity')updateSideTasks(item)
@@ -878,6 +969,16 @@ async function applyActiveReviewPatch(){const review=state.activeReview;if(!revi
 function applyTerminalInteraction(p){const itemId=String(p.itemId),current=state.activityItems.get(p.turnId)?.get(itemId);if(current?.type!=='commandExecution')return;let buffer=current.terminalInputBuffer||'',commands=[];for(const char of String(p.stdin||'')){if(char==='\r'||char==='\n'){const command=buffer.trim();if(command)commands.push(command);buffer='';continue}if(char==='\u0003'){buffer='';continue}if(char==='\b'||char==='\u007f'){buffer=buffer.slice(0,-1);continue}buffer+=char}const actions=[...(current.commandActions||[]),...commands.map(command=>({type:'unknown',command}))];upsertItem({...current,status:'inProgress',terminalInputBuffer:buffer,commandActions:actions},p.turnId)}
 
 function onNotification(method,p){
+  if(method==='serverRequest/resolved'){
+    const req=pendingRequests.get(p.requestId);
+    if(!req||!p.threadId||req.params.threadId===p.threadId)removeRequest(p.requestId);
+    return;
+  }
+  if(method==='turn/completed'||method==='thread/closed'){
+    for(const [id,req] of pendingRequests){
+      if(req.params.threadId===p.threadId&&(method==='thread/closed'||!p.turn?.id||req.params.turnId===p.turn.id))removeRequest(id);
+    }
+  }
   if(method==='thread/status/changed'||method==='turn/started'||method==='turn/completed')updateSidebarThreadActivity(method,p);
   if (p.threadId && p.threadId !== state.active?.id) {
     if (method === 'turn/completed') {
@@ -888,15 +989,6 @@ function onNotification(method,p){
     if (method.startsWith('item/') || method.startsWith('turn/') || method === 'serverRequest/resolved') return;
   }
   resumeFollowingBeforeUpdate();
-  if(method==='serverRequest/resolved'){
-    const request=state.requestCards.get(p.requestId);
-    if(request){
-      state.requestCards.delete(p.requestId);
-      request.card.remove();
-      setApprovalWaiting(request.group,request.itemId,false);
-    }
-    return;
-  }
   if(method==='account/updated')loadAccount(true);
   else if(method==='account/rateLimits/updated'&&(!p.rateLimits?.limitId||p.rateLimits.limitId==='codex'))scheduleAccountUsageRefresh();
   else if(method==='thread/started'){addStartedThread(p.thread);renderThreads()}
@@ -930,14 +1022,91 @@ function upsertReasoningDelta(p,field){const itemId=String(p.itemId),items=state
 function setApprovalWaiting(group,itemId,waiting){if(!group)return;const row=itemId?group.querySelector(`[data-item-id="${CSS.escape(itemId)}"]`):null,summary=group.querySelector('.activity-summary-copy');group.classList.toggle('waiting-approval',waiting);if(waiting){summary.textContent='Waiting for approval';summary.classList.remove('loading-shimmer');if(row){row.querySelector('.activity-name')?.classList.remove('loading-shimmer');state.motion.get(row)?.pause()}}else{if(row){row.querySelector('.activity-name')?.classList.add('loading-shimmer');const clip=state.motion.get(row),holder=row.querySelector('.activity-motion');if(clip)clip.play();else if(holder&&!reducedMotion.matches)mountMotion(row,holder.dataset.animation)}updateActivitySummary(group)}}
 function approvalIcon(kind){return kind==='network'?codexIcon('globe'):kind==='patch'?codexIcon('fileDiff'):kind==='permission'?codexIcon('shield'):codexIcon('terminal')}
 function approvalBody(model,p){if(model.kind==='exec'||model.kind==='network')return `<div class="approval-command"><code>${escapeHtml(p.command||model.title)}</code></div>`;if(model.kind==='patch'){const review=diffForTurn(p.turnId);return review?.hasChanges?`<button type="button" class="approval-review-link">${codexIcon('fileDiff')}<span>Review ${review.fileCount} changed file${review.fileCount===1?'':'s'}</span><span class="plus">+${review.linesAdded}</span><span class="minus">−${review.linesDeleted}</span></button>`:''}return permissionRows(p.permissions).map(row=>`<div class="permission-row"><span>${escapeHtml(row.label)}</span><code>${escapeHtml(shortPath(row.value))}</code></div>`).join('')}
-async function onServerRequest(req){
+const pendingRequests=new Map();
+function removeRequest(id){
+  pendingRequests.delete(id);
+  const entry=state.requestCards.get(id);
+  if(!entry)return;
+  entry.card.remove();
+  state.requestCards.delete(id);
+  if(entry.group&&!Array.from(state.requestCards.values()).some(other=>other.group===entry.group)){
+    setApprovalWaiting(entry.group,entry.itemId,false);
+  }
+}
+function restoreRequests(requests){
+  const snapshot=new Map(requests.map(req=>[req.id,req]));
+  for(const [id,req] of pendingRequests){
+    if(!snapshot.has(id)||snapshot.get(id).requestKey!==req.requestKey)removeRequest(id);
+  }
+  for(const req of requests)pendingRequests.set(req.id,req);
+  renderPendingRequests();
+}
+function renderPendingRequests(){
+  for(const req of pendingRequests.values())onServerRequest(req);
+}
+async function sendAnswer(req,result,card){
+  if(pendingRequests.get(req.id)?.requestKey!==req.requestKey||!card.isConnected)return;
+  try{
+    await respondToCodex(req.id,result,undefined,req.requestKey);
+    if(pendingRequests.get(req.id)?.requestKey===req.requestKey)removeRequest(req.id);
+  }catch(error){
+    if(!error?.silentTransportSwitch)toast(t(error.message));
+    if(error.message==='Request expired or already answered'&&state.requestCards.get(req.id)?.card===card)removeRequest(req.id);
+    card.querySelectorAll('button').forEach(button=>button.disabled=false);
+  }
+}
+function mobileState(kind,threadId=state.active?.id){
+  window.webkit?.messageHandlers?.mobile?.postMessage({kind,threadId:threadId||null});
+}
+window.codexMobileOpen=async({threadId,turnId,requestKey})=>{
+  if(!state.connected||typeof threadId!=='string'||!threadId)return false;
+  setMobileSidebarOpen(false);
+  closeImageViewer();
+  if(!$('#sidePanel').hidden)setSidePanelOpen(false,false);
+  if(!$('#summaryPanel').hidden)setSummaryPanelOpen(false);
+  if(!$('#bottomPanel').hidden)setBottomPanelOpen(false);
+  if(state.active?.id!==threadId){
+    if(!await openThread(threadId)){
+      if(!state.connected)return false;
+      toast(t('Could not open this conversation'));
+      return true;
+    }
+  }else await syncActiveThread();
+  if(!state.connected)return false;
+  if(state.active?.id!==threadId)return true;
+  renderPendingRequests();
+  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  if(state.active?.id!==threadId)return true;
+  const req=requestKey&&[...pendingRequests.values()].find(r=>r.requestKey===requestKey&&r.params.threadId===threadId);
+  const card=req?state.requestCards.get(req.id)?.card:requestKey?.startsWith('async:')?
+    state.items.get(requestKey.slice(6))?.querySelector('.question-card:not([hidden])'):null;
+  if(requestKey&&!card)toast(t('Request expired or already answered'));
+  const target=card||state.turns.get(turnId);
+  if(target?.isConnected)target.scrollIntoView({block:card?'center':'end'});
+  else $('#conversation').scrollTop=$('#conversation').scrollHeight;
+  return true;
+};
+function onServerRequest(req){
   const p=req.params||{};
+  if(req.requestKey)pendingRequests.set(req.id,req);
   if(p.threadId && p.threadId!==state.active?.id)return;
   if(state.requestCards.get(req.id)?.card.isConnected)return;
+  if(req.method==='item/tool/requestUserInput'&&p.questions?.length){
+    resumeFollowingBeforeUpdate();
+    const card=questionForm(p.questions,t,result=>sendAnswer(req,result,card));
+    const turn=ensureTurnTimeline(p.turnId||'question',$('#conversation'));
+    turn.querySelector('.turn-event-stream').append(card);
+    state.requestCards.set(req.id,{card});
+    scrollBottom();
+    return;
+  }
   // Other app-server clients can handle request types this UI cannot display.
   if(!['item/commandExecution/requestApproval','item/fileChange/requestApproval','item/permissions/requestApproval'].includes(req.method))return;
   resumeFollowingBeforeUpdate();
-  const group=ensureActivity(p.turnId||'approval',$('#conversation'),p.itemId),model=buildApprovalModel(req),card=document.createElement('section');card.className='approval-card';card.dataset.codexApprovalSurface='';card.innerHTML=`<div class="approval-content"><div class="approval-identity">${approvalIcon(model.kind)}<span>${escapeHtml(model.identity)}</span></div><div class="approval-title">${escapeHtml(model.title)}</div>${model.subtitle?`<div class="approval-subtitle">${escapeHtml(shortPath(model.subtitle))}</div>`:''}${model.reason?`<div class="approval-reason"><span>Reason</span><p>${escapeHtml(model.reason)}</p></div>`:''}</div><div class="approval-body">${approvalBody(model,p)}</div><form class="approval-actions">${model.leading?`<button type="button" class="approval-leading">${escapeHtml(model.leading.label)}</button>`:''}<div class="approval-actions-main"><button type="button" class="approval-deny">${escapeHtml(model.deny.label)}</button>${model.scoped?`<div class="approval-split"><button type="submit" class="approval-primary" autofocus>${escapeHtml(model.primary.label)}</button><button type="button" class="approval-menu-toggle" aria-label="Approval options" aria-expanded="false">${codexIcon('chevronDown')}</button><div class="approval-menu" hidden><button type="button" class="approval-scoped">${escapeHtml(model.scoped.label)}</button></div></div>`:`<button type="submit" class="approval-primary" autofocus>${escapeHtml(model.primary.label)}</button>`}</div></form>`;group.after(card);state.requestCards.set(req.id,{card,group,itemId:p.itemId});setApprovalWaiting(group,p.itemId,true);const answer=(decision)=>{setApprovalWaiting(group,p.itemId,decision!==model.deny.decision);card.querySelectorAll('button').forEach(b=>b.disabled=true);respondToCodex(req.id,model.kind==='permission'?decision:{decision}).catch(error=>{if(!error?.silentTransportSwitch)toast(error.message)});card.remove();state.requestCards.delete(req.id)};card.querySelector('form').onsubmit=e=>{e.preventDefault();answer(model.primary.decision)};card.querySelector('.approval-deny').onclick=()=>answer(model.deny.decision);card.querySelector('.approval-scoped')?.addEventListener('click',()=>answer(model.scoped.decision));card.querySelector('.approval-leading')?.addEventListener('click',()=>answer(model.leading.decision));card.querySelector('.approval-review-link')?.addEventListener('click',()=>openReviewPanel(diffForTurn(p.turnId)));const menuToggle=card.querySelector('.approval-menu-toggle'),menu=card.querySelector('.approval-menu');menuToggle?.addEventListener('click',()=>{const open=menu.hidden;menu.hidden=!open;menuToggle.setAttribute('aria-expanded',String(open))});scrollBottom()}
+  const group=ensureActivity(p.turnId||'approval',$('#conversation'),p.itemId),model=buildApprovalModel(req),card=document.createElement('section');card.className='approval-card';card.dataset.codexApprovalSurface='';card.innerHTML=`<div class="approval-content"><div class="approval-identity">${approvalIcon(model.kind)}<span>${escapeHtml(model.identity)}</span></div><div class="approval-title">${escapeHtml(model.title)}</div>${model.subtitle?`<div class="approval-subtitle">${escapeHtml(shortPath(model.subtitle))}</div>`:''}${model.reason?`<div class="approval-reason"><span>Reason</span><p>${escapeHtml(model.reason)}</p></div>`:''}</div><div class="approval-body">${approvalBody(model,p)}</div><form class="approval-actions">${model.leading?`<button type="button" class="approval-leading">${escapeHtml(model.leading.label)}</button>`:''}<div class="approval-actions-main"><button type="button" class="approval-deny">${escapeHtml(model.deny.label)}</button>${model.scoped?`<div class="approval-split"><button type="submit" class="approval-primary">${escapeHtml(model.primary.label)}</button><button type="button" class="approval-menu-toggle" aria-label="Approval options" aria-expanded="false">${codexIcon('chevronDown')}</button><div class="approval-menu" hidden><button type="button" class="approval-scoped">${escapeHtml(model.scoped.label)}</button></div></div>`:`<button type="submit" class="approval-primary">${escapeHtml(model.primary.label)}</button>`}</div></form>`;group.after(card);state.requestCards.set(req.id,{card,group,itemId:p.itemId});setApprovalWaiting(group,p.itemId,true);const answer=(decision)=>{
+    card.querySelectorAll('button').forEach(button=>button.disabled=true);
+    void sendAnswer(req,model.kind==='permission'?decision:{decision},card);
+  };card.querySelector('form').onsubmit=e=>{e.preventDefault();answer(model.primary.decision)};card.querySelector('.approval-deny').onclick=()=>answer(model.deny.decision);card.querySelector('.approval-scoped')?.addEventListener('click',()=>answer(model.scoped.decision));card.querySelector('.approval-leading')?.addEventListener('click',()=>answer(model.leading.decision));card.querySelector('.approval-review-link')?.addEventListener('click',()=>openReviewPanel(diffForTurn(p.turnId)));const menuToggle=card.querySelector('.approval-menu-toggle'),menu=card.querySelector('.approval-menu');menuToggle?.addEventListener('click',()=>{const open=menu.hidden;menu.hidden=!open;menuToggle.setAttribute('aria-expanded',String(open))});scrollBottom()}
 const slashCommandCatalog=[
   {id:'model',title:'Model',description:'Choose model and reasoning effort',icon:'wrench'},
   {id:'plan',title:'Plan mode',description:'Turn plan mode on',icon:'list'},
@@ -1118,12 +1287,13 @@ function syncTurnWorkingIndicator(){
   indicator.innerHTML='<span class="turn-working-spinner" aria-hidden="true"></span><span data-i18n-ui>Working</span>';
   turn.append(indicator);
 }
-function setActiveTurnId(turnId=''){const button=$('#sendButton');if(!button)return;button.dataset.turnId=turnId||'';syncComposerSubmitState();syncTurnWorkingIndicator()}
+function setActiveTurnId(turnId=''){const button=$('#sendButton');if(!button)return;const previous=button.dataset.turnId;button.dataset.turnId=turnId||'';if(previous&&previous!==turnId)syncAsyncQuestions(previous,false);if(turnId)syncAsyncQuestions(turnId,true);syncComposerSubmitState();syncTurnWorkingIndicator()}
 function syncTurnRuntime(turn){const active=turn?.status==='inProgress';if(active)setActiveTurnId(turn.id);else if(activeTurnId()===turn?.id)setActiveTurnId('')}
 function syncTurnSnapshot(turn,threadId=state.active?.id){if(!turn||!threadId||threadId!==state.active?.id)return false;const root=$('#conversation'),nearBottom=nearConversationBottom(root),turns=state.active.turns||[],index=turns.at(-1)?.id===turn.id?turns.length-1:turns.findIndex(existing=>existing.id===turn.id);if(index<0)turns.push(turn);else turns[index]=turn;state.active.turns=turns;root.querySelectorAll('.conversation-loading').forEach(node=>node.remove());renderTurn(turn,root);syncTurnRuntime(turn);if(nearBottom){readingHistory=false;scrollBottom()}return true}
 function syncActiveThread(){if(activeThreadSyncPromise){if(activeThreadSyncPromiseGeneration===activeThreadSyncGeneration)return activeThreadSyncPromise;return activeThreadSyncPromise.then(()=>syncActiveThread())}activeThreadSyncPromiseGeneration=activeThreadSyncGeneration;activeThreadSyncPromise=runActiveThreadSync().finally(()=>{activeThreadSyncPromise=null});return activeThreadSyncPromise}
 async function runActiveThreadSync(){if(!state.active){scheduleActiveThreadSync();return}const generation=activeThreadSyncGeneration,threadId=state.active.id;let nextDelay=ACTIVE_THREAD_SYNC_IDLE_MS;try{const turn=await latestThreadTurn(threadId);if(generation!==activeThreadSyncGeneration||threadId!==state.active?.id)return;if(turn){const signature=JSON.stringify(turn);nextDelay=turn.status==='inProgress'?ACTIVE_THREAD_SYNC_ACTIVE_MS:ACTIVE_THREAD_SYNC_IDLE_MS;if(signature!==activeThreadSyncSignature){activeThreadSyncSignature=signature;syncTurnSnapshot(turn,threadId)}}}catch{}finally{if(generation===activeThreadSyncGeneration&&threadId===state.active?.id)scheduleActiveThreadSync(nextDelay)}}
-function resizePrompt(){const e=$('#prompt');e.style.height='auto';e.style.height=Math.min(190,e.scrollHeight)+'px';syncComposerSubmitState()}
+const refreshPromptHighlight=attachPromptHighlight($('#prompt'),$('#promptHighlight'));
+function resizePrompt(){const e=$('#prompt');e.style.height='auto';e.style.height=Math.min(190,e.scrollHeight)+'px';refreshPromptHighlight();syncComposerSubmitState()}
 function scrollBottom(){
   requestAnimationFrame(()=>{
     const root=$('#conversation');
@@ -1138,7 +1308,7 @@ function syncSummaryPanel(){const workspace=state.projectless?'No project':($('#
 function overlayPanelsEnabled(){return matchMedia('(max-width:1200px)').matches}
 function setOverlayBackgroundInert(inert){
   $('.topbar').inert=inert;
-  $('#sidebar').inert=inert||(document.documentElement.classList.contains('mobile-device')&&!document.body.classList.contains('mobile-sidebar-open'));
+  $('#sidebar').inert=inert||(document.documentElement.matches('.mobile-device:not(.mobile-wide)')&&!document.body.classList.contains('mobile-sidebar-open'));
   const contentInert=inert||document.body.classList.contains('mobile-sidebar-open');
   $('.conversation-shell').inert=contentInert;
   $('.bottom-panel').inert=contentInert||$('.bottom-panel').hidden;
@@ -1320,7 +1490,30 @@ function connectTerminal(terminalState){if(terminalState.ws&&[WebSocket.OPEN,Web
 function initializeTerminal(terminalState){if(terminalState.term){connectTerminal(terminalState);requestAnimationFrame(()=>fitTerminal(terminalState));return}const dark=matchMedia('(prefers-color-scheme:dark)').matches,host=$(`#${terminalState.hostId}`),term=new Terminal({cursorBlink:!reducedMotion.matches,cursorStyle:'block',fontFamily:'ui-monospace, "SFMono-Regular", "SF Mono", Menlo, Consolas, monospace',fontSize:12,lineHeight:1.2,scrollback:5000,theme:dark?{background:'#181818',foreground:'#f2f2f2',cursor:'#f2f2f2',selectionBackground:'#3b4a5a'}:{background:'#ffffff',foreground:'#0d0d0d',cursor:'#0d0d0d',selectionBackground:'#c8dcf4'}}),fit=new FitAddon;term.loadAddon(fit);term.open(host);terminalState.term=term;terminalState.fit=fit;term.onData(data=>{const ws=terminalState.ws;if(ws?.readyState===WebSocket.OPEN)ws.send(new TextEncoder().encode(data))});term.onResize(()=>sendTerminalResize(terminalState));terminalState.resizeObserver=new ResizeObserver(()=>requestAnimationFrame(()=>fitTerminal(terminalState)));terminalState.resizeObserver.observe(host);connectTerminal(terminalState);globalThis.__codexTerminals=terminalStates;if(terminalState===terminalStates.bottom)globalThis.__codexTerminal={term,fit,state:terminalState}}
 function setBottomPanelView(kind='launcher'){const launcher=kind==='launcher',terminal=kind==='terminal',labels={browser:['Browser','globe','Open Browser from the right panel to keep it beside the chat.'],files:['Files','folderOpen','Choose or switch the local project folder available to this WebUI.']};$('#bottomPanelLauncher').hidden=!launcher;$('#terminalHost').hidden=!terminal;$('#bottomPanelUtility').hidden=launcher||terminal;$('#bottomPanelTab').textContent=launcher?'New tab':terminal?'Terminal':labels[kind]?.[0]||'New tab';if(launcher)return;bottomPanelLastView=kind;if(terminal){initializeTerminal(terminalStates.bottom);requestAnimationFrame(()=>{fitTerminal(terminalStates.bottom);terminalStates.bottom.term?.focus()});return}const[title,icon,description]=labels[kind];$('#bottomPanelIcon').innerHTML=codexIcon(icon);$('#bottomPanelUtilityTitle').textContent=title;$('#bottomPanelDescription').textContent=description;const action=$('#bottomPanelAction');action.hidden=kind!=='files';action.textContent='Choose project folder';action.onclick=kind==='files'?openFolderPicker:null}
 function setBottomPanelOpen(open){const panel=$('#bottomPanel');panel.inert=!open;panel.hidden=!open;document.body.classList.toggle('bottom-panel-open',open);$('#toggleBottomPanel').setAttribute('aria-pressed',String(open));$('#toggleBottomPanel').setAttribute('aria-expanded',String(open));if(open)setBottomPanelView(bottomPanelLastView||'launcher')}
+// Use the actual WebView width. Folding and unfolding must keep the current document alive.
+function installAdaptiveLayout(){
+  if(!window.codexMobileAdaptive||!document.documentElement.classList.contains('mobile-device'))return;
+  document.documentElement.classList.add('mobile-adaptive');
+  const wide=matchMedia('(min-width: 680px)');
+  const sync=()=>{
+    document.documentElement.classList.toggle('mobile-wide',wide.matches);
+    document.body.classList.remove('mobile-sidebar-open');
+    $('#toggleSidebar').setAttribute('aria-expanded','false');
+    if(!wide.matches)setMobileSidebarOpen(false);
+    syncOverlayPanelMode();
+  };
+  wide.addEventListener('change',sync);
+  sync();
+  let width=0;
+  new ResizeObserver(([entry])=>{
+    if(width===entry.contentRect.width)return;
+    width=entry.contentRect.width;
+    resizePrompt();
+    scrollBottom();
+  }).observe($('.conversation-shell'));
+}
 function setMobileSidebarOpen(open){
+  if(document.documentElement.classList.contains('mobile-wide'))return;
   if(!document.documentElement.classList.contains('mobile-device'))return;
   const toggle=$('#toggleSidebar');
   document.body.classList.toggle('mobile-sidebar-open',open);
@@ -1387,17 +1580,21 @@ $('#toggleSidePanel').onclick=()=>setSidePanelOpen($('#sidePanel').hidden);$('#t
     }}));
   }
 });
-document.addEventListener('click',e=>{const path=e.composedPath();if(!path.includes($('#modelPicker')))closeModelMenu();if(!path.includes($('#permissionPicker')))closePermissionMenu();if(!path.includes($('#accountMenu'))&&!path.includes($('#accountButton')))toggleAccountMenu(false);if(!path.includes($('#sidebarSearchPanel'))&&!path.includes($('#sidebarSearchButton')))setSidebarSearchOpen(false);if(!path.includes($('#sidebarHelpMenu'))&&!path.includes($('#sidebarHelpButton')))setSidebarHelpOpen(false)});document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='visible')return;scheduleThreadListRefresh(0);scheduleActiveThreadSync(0)});addEventListener('keydown',e=>{if($('#filePreview').open||e.target instanceof Element&&e.target.closest('.terminal-host'))return;if(e.key==='Escape'){if($('#imageViewer').open){e.preventDefault();closeImageViewer();return}if($('#folderDialog').open||$('#fullAccessDialog').open)return;if(e.defaultPrevented)return;if(!$('#sidebarSearchPanel').hidden){e.preventDefault();setSidebarSearchOpen(false);return}if(!$('#sidebarHelpMenu').hidden){e.preventDefault();setSidebarHelpOpen(false);return}if($('#settingsDialog').open){e.preventDefault();closeSettings();return}if(document.body.classList.contains('mobile-sidebar-open')){e.preventDefault();setMobileSidebarOpen(false);return}closeModelMenu();closePermissionMenu();toggleAccountMenu(false);if(document.body.classList.contains('side-panel-open'))setSidePanelOpen(false);else if(document.body.classList.contains('summary-panel-open'))setSummaryPanelOpen(false)}if((e.metaKey||e.ctrlKey)&&e.key==='k'){e.preventDefault();startNewTask()}if((e.metaKey||e.ctrlKey)&&e.key==='j'){e.preventDefault();$('#toggleBottomPanel').click()}});addEventListener('resize',()=>{syncOverlayPanelMode();for(const terminalState of Object.values(terminalStates))requestAnimationFrame(()=>fitTerminal(terminalState))});
+document.addEventListener('click',e=>{const path=e.composedPath();if(!path.includes($('#modelPicker')))closeModelMenu();if(!path.includes($('#permissionPicker')))closePermissionMenu();if(!path.includes($('#accountMenu'))&&!path.includes($('#accountButton')))toggleAccountMenu(false);if(!path.includes($('#sidebarSearchPanel'))&&!path.includes($('#sidebarSearchButton')))setSidebarSearchOpen(false);if(!path.includes($('#sidebarHelpMenu'))&&!path.includes($('#sidebarHelpButton')))setSidebarHelpOpen(false)});document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='visible')return;scheduleThreadListRefresh(0);scheduleActiveThreadSync(0)});addEventListener('keydown',e=>{if($('#deleteThreadDialog').open||$('#filePreview').open||e.target instanceof Element&&e.target.closest('.terminal-host'))return;if(e.key==='Escape'){if($('#imageViewer').open){e.preventDefault();closeImageViewer();return}if($('#folderDialog').open||$('#fullAccessDialog').open)return;if(e.defaultPrevented)return;if(!$('#sidebarSearchPanel').hidden){e.preventDefault();setSidebarSearchOpen(false);return}if(!$('#sidebarHelpMenu').hidden){e.preventDefault();setSidebarHelpOpen(false);return}if($('#settingsDialog').open){e.preventDefault();closeSettings();return}if(document.body.classList.contains('mobile-sidebar-open')){e.preventDefault();setMobileSidebarOpen(false);return}closeModelMenu();closePermissionMenu();toggleAccountMenu(false);if(document.body.classList.contains('side-panel-open'))setSidePanelOpen(false);else if(document.body.classList.contains('summary-panel-open'))setSummaryPanelOpen(false)}if((e.metaKey||e.ctrlKey)&&e.key==='k'){e.preventDefault();startNewTask()}if((e.metaKey||e.ctrlKey)&&e.key==='j'){e.preventDefault();$('#toggleBottomPanel').click()}});addEventListener('resize',()=>{syncOverlayPanelMode();for(const terminalState of Object.values(terminalStates))requestAnimationFrame(()=>fitTerminal(terminalState))});
 globalThis.__codexWebuiDebug={notify:onNotification,request:onServerRequest,state,browserState,navigateBrowser,renderChanges,renderAccount,renderHeader,refreshComposerPlaceholder,setProjectless,openImageViewer,openThread,loadInitial,startNewTask,openSettings,closeSettings,settingsRoutePage,selectedPermission,permissionThreadPolicy,permissionTurnPolicy,setPermissionMode,setPermissionProfiles,setPermissionVisibility,renderPermissionMenu,filterAppModels,renderModels,syncTurnSnapshot,recordTurnReview,scrollOpenedThreadToBottom};
 function boot(){
+  installAdaptiveLayout();
   syncOverlayPanelMode();
   setStatus('connecting','Connecting to Codex');
   const savedProject=localStorage.getItem('codex-webui-project');
-  syncPermissionControl();
   const config=JSON.parse(decodeURIComponent(document.querySelector('meta[name="webui-config"]').content));
+  state.config=config;
+  if(!localStorage.getItem('codex-webui-permission-mode') && config.defaults?.permissionMode==='full-access' && state.permissionVisibility.fullAccess){
+    state.permissionMode='full-access';
+  }
+  syncPermissionControl();
   const bridge=globalThis.__webuiBridge;
   delete globalThis.__webuiBridge;
-  state.config=config;
   if(config.projectless||savedProject==='~')setProjectless();
   else setWorkspace(savedProject||config.defaultCwd||'.');
   refreshComposerPlaceholder();

@@ -171,3 +171,11 @@ describe("Desktop-style live session reader", () => {
     expect(state.turn).toMatchObject({ id: "turn-current", status: "inProgress" });
   });
 });
+
+test("retains async AgentMessage questions for display without generating a server request", () => {
+  const item = {type:"AgentMessage", id:"q", delivery:"async", questions:[{title:"Choice",options:["A","B"]}],
+    content:[{type:"Text",text:"Choice"}]};
+  const live = parseRollout(line("event_msg",{type:"task_started",turn_id:"t"})+
+    line("event_msg",{type:"item_completed",turn_id:"t",item}));
+  expect(live.turn.items).toEqual([{id:"q",type:"agentMessage",text:"Choice",phase:"commentary",delivery:"async",questions:item.questions}]);
+});

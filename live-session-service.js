@@ -143,6 +143,12 @@ export function applyRolloutEvent(state, event) {
     state.activeCommandId = null;
     return state;
   }
+  if (event.type === "event_msg" && payload.type === "item_completed" && payload.turn_id === state.turn.id &&
+      payload.item?.type === "AgentMessage" && payload.item.delivery === "async" && payload.item.questions?.length) {
+    const { id, content, questions, delivery } = payload.item;
+    upsertItem(state, { id, type: "agentMessage", text: contentText(content), questions, delivery, phase: "commentary" });
+    return state;
+  }
   if (event.type === "event_msg" && payload.type === "item_completed" &&
       payload.turn_id === state.turn.id && payload.item?.type === "UserMessage" && payload.item.id) {
     const { id, content } = payload.item;

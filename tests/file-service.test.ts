@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { resolveLocalFile } from "../file-service.js";
+import { resolveLocalFile, resolvePreviewAsset } from "../file-service.js";
 
 describe("local agent file download boundary", () => {
   test("resolves absolute, relative, file URL and sandbox file references inside an allowed root", () => {
@@ -42,5 +42,30 @@ describe("local agent file download boundary", () => {
       rmSync(root, { recursive: true, force: true });
       rmSync(outside, { recursive: true, force: true });
     }
+  });
+});
+
+describe("HTML preview assets", () => {
+  test("only serves static descendants of the verified HTML entry", () => {
+    const root = mkdtempSync(join(tmpdir(), "codex-webui-preview-"));
+    const preview = join(root, "demo");
+    try {
+      mkdirSync(join(preview, "assets"), { recursive: true });
+      writeFileSync(join(preview, "index.html"), "<div>ok</div>");
+      writeFileSync(join(preview, "assets/main.js"), "console.log(42)");
+      writeFileSync(join(preview, "assets/data.json"), "{}");
+      writeFileSync(join(preview, "notes.txt"), "private");
+      writeFileSync(join(root, "other.json"), "{}");
+      symlinkSync(root, join(preview, "outside"));
+      symlinkSync(join(root, "other.json"), join(preview, "escape.json"));
+      const options = { cwd: root, home: root, allowedRoots: [root] };
+      const load = (resource: string) => resolvePreviewAsset("demo/index.html", resource, options);
+      expect(load("assets/main.js").filename).toBe("main.js");
+      expect(load("assets/data.json").size).toBe(2);
+      for (const asset of ["../other.json", "outside/other.json", "escape.json", ".env", "notes.txt", "/other.json", "", "bad\0.json"]) {
+        expect(() => load(asset)).toThrow();
+      }
+      expect(() => resolvePreviewAsset("demo/notes.txt", "assets/main.js", options)).toThrow();
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });

@@ -1,5 +1,5 @@
 import { lstatSync, realpathSync, statSync } from "node:fs";
-import { basename, isAbsolute, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const LOCAL_FILE_MAX_BYTES = 512 * 1024 * 1024;
@@ -51,4 +51,27 @@ export function resolveLocalFile(input, {
   const size = statSync(path).size;
   if (size > maxBytes) throw new Error("File is too large");
   return { path, size, filename: basename(path) };
+}
+
+// The HTML preview is untrusted. Derive its root from the entry file and
+// reject symlinks in every child component, including parent directories.
+export function resolvePreviewAsset(entry, resource, options) {
+  const file = resolveLocalFile(entry, options);
+  if (!/\.html?$/i.test(file.filename)) throw new Error("Expected HTML");
+  if (!resource || resource.length > 4096 || /[\\\0]/.test(resource)) throw new Error("Invalid asset");
+  const root = dirname(file.path);
+  const parts = resource.split("/");
+  let path = root;
+  for (const part of parts) {
+    if (!part || part.startsWith(".")) throw new Error("Invalid asset component");
+    path = resolve(path, part);
+    if (!inside(path, root) || lstatSync(path).isSymbolicLink()) throw new Error("Invalid asset path");
+  }
+  if (!/\.(?:html?|css|[cm]?js|json|wasm|png|jpe?g|gif|webp|svg|ico|avif|woff2?|ttf|otf|mp[34]|webm|ogg|wav)$/i.test(path)) {
+    throw new Error("Unsupported resource");
+  }
+  const real = realpathSync(path);
+  const stat = statSync(real);
+  if (!inside(real, root) || !stat.isFile() || stat.size > 32 * 1024 * 1024) throw new Error("Unavailable");
+  return { path: real, size: stat.size, filename: basename(real) };
 }

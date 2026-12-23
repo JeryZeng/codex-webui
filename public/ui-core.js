@@ -16,16 +16,17 @@ export function createTurnWindow(turns, pageSize = DEFAULT_TURN_PAGE_SIZE, curre
   return { visible: turns.slice(start), hiddenCount: start, start, total };
 }
 
-export function selectModelState(models, requestedModel) {
+export function selectModelState(models, requestedModel, defaults = {}) {
   const catalog = Array.isArray(models) ? models : [];
   const selected = catalog.find((item) => item.model === requestedModel)
+    || (defaults.model && catalog.find((item) => item.model === defaults.model))
     || catalog.find((item) => item.isDefault)
     || catalog[0]
     || { model: "", defaultReasoningEffort: "medium", supportedReasoningEfforts: [] };
   const efforts = (selected.supportedReasoningEfforts || []).map((item) => item.reasoningEffort).filter(Boolean);
-  const effort = efforts.includes(selected.defaultReasoningEffort)
-    ? selected.defaultReasoningEffort
-    : (efforts[0] || selected.defaultReasoningEffort || "medium");
+  const preferred = !defaults.model || defaults.model === selected.model ? defaults.effort : null;
+  const effort = [preferred, selected.defaultReasoningEffort].find(value => efforts.includes(value))
+    || efforts[0] || selected.defaultReasoningEffort || "medium";
   return { model: selected.model, effort, efforts: efforts.length ? efforts : [effort] };
 }
 
