@@ -57,6 +57,8 @@ try {
     read.resolve({thread: {...chat, turns: []}});
     await opened;
     const afterRead = first().dataset.project;
+    const activeGroup = () => document.querySelector('.thread-item.active')?.closest('section').dataset.project;
+    const selectedAfterRead = activeGroup();
     state.active = {...state.active, sidebarProject: shop};
     api.notify('thread/name/updated', {threadId: 'chat', name: 'Renamed'});
     await api.loadInitial();
@@ -65,13 +67,15 @@ try {
     await api.loadInitial();
     return {
       submitted, rows, groups, older, afterRead, afterPoll: afterPoll.dataset.project, expanded,
+      selectedAfterRead, selectedAfterPoll: activeGroup(),
       stable: afterPoll === first(), sameCwd: state.active.cwd === cwd && params.cwd === cwd
     };
   });
   assert.deepEqual(results, {
     submitted: 'project:shop', rows: 1, groups: ['project:shop', 'project:mobile', '__tasks__'],
-    older: 'project:shop',
-    afterRead: 'project:mobile', afterPoll: 'project:mobile', expanded: ['true', 'false'], stable: true, sameCwd: true
+    older: 'project:mobile', afterRead: 'project:shop', afterPoll: 'project:shop',
+    selectedAfterRead: 'project:mobile', selectedAfterPoll: 'project:mobile',
+    expanded: ['true', 'true'], stable: true, sameCwd: true
   });
 } finally {
   await browser.close();

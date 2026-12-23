@@ -368,9 +368,15 @@ function withSidebarProject(thread){
 }
 function addStartedThread(thread){
   const index=state.threads.findIndex(item=>item.id===thread.id);
-  const existing=index<0?null:state.threads.splice(index,1)[0];
+  const existing=state.threads[index];
   const started=withSidebarProject({...existing,...thread});
-  state.threads.unshift(started);
+  // Rejoining an existing thread can also emit thread/started. The next
+  // server list will report any real change in its activity order.
+  if(existing){
+    started.recencyAt=existing.recencyAt;
+    started.updatedAt=existing.updatedAt;
+    state.threads[index]=started;
+  }else state.threads.unshift(started);
   threadListSignature='';
   return started;
 }
@@ -465,6 +471,35 @@ window.addEventListener('pointercancel',event=>{
   if(event.pointerId===sidebarPointer)finishSidebarPress();
 },true);
 window.addEventListener('blur',finishSidebarPress);
+// Keep automatically opened folders open during navigation. Explicit toggles
+// still take precedence and are the only ones saved across page loads.
+const openedProjects = new Set();
+function setProjectExpanded(section, expanded) {
+  section.querySelector('.sidebar-project-row').setAttribute('aria-expanded',String(expanded));
+  const threads=section.querySelector('.sidebar-project-threads');
+  threads.setAttribute('aria-hidden',String(!expanded));
+  threads.classList.toggle('expanded',expanded);
+}
+function syncSidebarSelection(reveal=false) {
+  for(const row of document.querySelectorAll('#threadList .thread-item')){
+    const selected=row.dataset.id===state.active?.id;
+    row.classList.toggle('active',selected);
+    if(!selected){row.removeAttribute('aria-current');continue}
+    row.setAttribute('aria-current','true');
+    if(reveal){
+      const section=row.closest('.sidebar-project-group');
+      openedProjects.add(section.dataset.project);
+      if(!row.parentElement.classList.contains('expanded')){
+        setProjectExpanded(section,true);
+        delete sidebarProjectExpansion[section.dataset.project];
+        saveSidebarProjectExpansion();
+      }
+    }
+  }
+}
+function threadRecency(thread){
+  return Number(thread.recencyAt ?? thread.updatedAt) || 0;
+}
 function renderThreads(){
   if(sidebarPointer!==null){sidebarPaintPending=true;return}
   sidebarPaintPending=false;
@@ -472,10 +507,81 @@ function renderThreads(){
   const focused=list.contains(document.activeElement)?document.activeElement:null;
   const rowId=focused?.closest('.thread-item')?.dataset.id,wasDelete=focused?.classList.contains('thread-delete');
   const groupKey=focused?.closest('.sidebar-project-row')?.parentElement?.dataset.project;
+  const currentKey=currentSidebarProjectKey();
+  if(currentKey)openedProjects.add(currentKey);
   list.innerHTML='';
-  for(const thread of state.threads){if(q&&!titleOf(thread).toLowerCase().includes(q)&&!thread.cwd?.toLowerCase().includes(q)&&!thread.sidebarProject?.name?.toLowerCase().includes(q))continue;const key=sidebarProjectKey(thread),group=groups.get(key)||{key,name:thread.sidebarProject?.name,threads:[],recency:0};group.threads.push(thread);group.recency=Math.max(group.recency,Number(thread.recencyAt||thread.updatedAt)||0);groups.set(key,group)}
-  const currentKey=currentSidebarProjectKey(),ordered=[...groups.values()].sort((a,b)=>(a.key===currentKey?-1:b.key===currentKey?1:b.recency-a.recency));
-  for(const group of ordered){const containsActive=group.threads.some(thread=>thread.id===state.active?.id),expanded=Boolean(q)||(Object.hasOwn(sidebarProjectExpansion,group.key)?sidebarProjectExpansion[group.key]:containsActive||group.key===currentKey),section=document.createElement('section');section.className='sidebar-project-group';section.dataset.project=group.key;const heading=document.createElement('button');heading.type='button';heading.className='sidebar-project-row';heading.setAttribute('aria-expanded',String(expanded));heading.title=group.name||(group.key==='__tasks__'?t('Tasks'):shortPath(group.key));heading.innerHTML=`${codexIcon(group.key==='__tasks__'?'messageSquare':'folderOpen')}<span>${escapeHtml(group.name||sidebarProjectName(group.key))}</span>${codexIcon('chevronRight','sidebar-project-chevron')}`;section.append(heading);const threads=document.createElement('div');threads.className='sidebar-project-threads'+(expanded?' expanded':'');threads.setAttribute('aria-hidden',String(!expanded));threads.style.setProperty('--sidebar-thread-count',String(group.threads.length));heading.onclick=()=>{const next=heading.getAttribute('aria-expanded')!=='true';sidebarProjectExpansion[group.key]=next;saveSidebarProjectExpansion();heading.setAttribute('aria-expanded',String(next));threads.setAttribute('aria-hidden',String(!next));threads.classList.toggle('expanded',next)};for(const thread of group.threads){const row=document.createElement('div');row.className='thread-item'+(state.active?.id===thread.id?' active':'');row.dataset.id=thread.id;row.title=[titleOf(thread),shortPath(thread.cwd)].filter(Boolean).join(' — ');row.setAttribute('role','button');row.tabIndex=0;const name=document.createElement('span');name.className='thread-name';name.textContent=titleOf(thread);const meta=document.createElement('span');meta.className='thread-meta';const time=document.createElement('time');time.textContent=formatAge(thread.recencyAt||thread.updatedAt);meta.append(time);const remove=document.createElement('button');remove.type='button';remove.className='thread-delete';remove.title=t('Delete thread');remove.setAttribute('aria-label',t('Delete thread “{title}”',{title:titleOf(thread)}));remove.innerHTML=codexIcon('trash');remove.onkeydown=event=>event.stopPropagation();remove.onclick=event=>{event.stopPropagation();deleteThread(thread)};const spinner=document.createElement('span');spinner.className='turn-working-spinner thread-working-spinner';spinner.setAttribute('aria-hidden','true');row.append(spinner,name,meta,remove);syncThreadWorkingRow(row,thread.status);const open=()=>{openThread(thread.id)};row.onclick=event=>{if(event.target.closest('.thread-delete'))return;open()};row.onkeydown=event=>{if(event.target.closest('.thread-delete'))return;if(event.key==='Enter'||event.key===' '){event.preventDefault();open()}};threads.append(row)}section.append(threads);list.append(section)}
+  for(const thread of state.threads){
+    const key=sidebarProjectKey(thread);
+    const group=groups.get(key)||{key,name:thread.sidebarProject?.name,threads:[],recency:0};
+    group.recency=Math.max(group.recency,threadRecency(thread));
+    groups.set(key,group);
+    if(q&&!titleOf(thread).toLowerCase().includes(q)&&!thread.cwd?.toLowerCase().includes(q)&&!thread.sidebarProject?.name?.toLowerCase().includes(q))continue;
+    group.threads.push(thread);
+  }
+  const ordered=[...groups.values()].sort((a,b)=>b.recency-a.recency);
+  for(const group of ordered){
+    if(!group.threads.length)continue;
+    const expanded=Boolean(q)||(Object.hasOwn(sidebarProjectExpansion,group.key)
+      ?sidebarProjectExpansion[group.key]:openedProjects.has(group.key));
+    const section=document.createElement('section');
+    section.className='sidebar-project-group';
+    section.dataset.project=group.key;
+    const heading=document.createElement('button');
+    heading.type='button';
+    heading.className='sidebar-project-row';
+    heading.title=group.name||(group.key==='__tasks__'?t('Tasks'):shortPath(group.key));
+    heading.innerHTML=`${codexIcon(group.key==='__tasks__'?'messageSquare':'folderOpen')}<span>${escapeHtml(group.name||sidebarProjectName(group.key))}</span>${codexIcon('chevronRight','sidebar-project-chevron')}`;
+    const threads=document.createElement('div');
+    threads.className='sidebar-project-threads';
+    threads.style.setProperty('--sidebar-thread-count',String(group.threads.length));
+    section.append(heading,threads);
+    setProjectExpanded(section,expanded);
+    heading.onclick=()=>{
+      const next=heading.getAttribute('aria-expanded')!=='true';
+      sidebarProjectExpansion[group.key]=next;
+      saveSidebarProjectExpansion();
+      setProjectExpanded(section,next);
+    };
+    for(const thread of group.threads){
+      const row=document.createElement('div');
+      row.className='thread-item';
+      row.dataset.id=thread.id;
+      row.title=[titleOf(thread),shortPath(thread.cwd)].filter(Boolean).join(' — ');
+      row.setAttribute('role','button');
+      row.tabIndex=0;
+      const name=document.createElement('span');
+      name.className='thread-name';
+      name.textContent=titleOf(thread);
+      const meta=document.createElement('span');
+      meta.className='thread-meta';
+      const time=document.createElement('time');
+      time.textContent=formatAge(thread.recencyAt||thread.updatedAt);
+      meta.append(time);
+      const remove=document.createElement('button');
+      remove.type='button';
+      remove.className='thread-delete';
+      remove.title=t('Delete thread');
+      remove.setAttribute('aria-label',t('Delete thread “{title}”',{title:titleOf(thread)}));
+      remove.innerHTML=codexIcon('trash');
+      remove.onkeydown=event=>event.stopPropagation();
+      remove.onclick=event=>{event.stopPropagation();deleteThread(thread)};
+      const spinner=document.createElement('span');
+      spinner.className='turn-working-spinner thread-working-spinner';
+      spinner.setAttribute('aria-hidden','true');
+      row.append(spinner,name,meta,remove);
+      syncThreadWorkingRow(row,thread.status);
+      row.onclick=event=>{
+        if(!event.target.closest('.thread-delete'))void openThread(thread.id);
+      };
+      row.onkeydown=event=>{
+        if(event.target.closest('.thread-delete'))return;
+        if(event.key==='Enter'||event.key===' '){event.preventDefault();void openThread(thread.id)}
+      };
+      threads.append(row);
+    }
+    list.append(section);
+  }
+  syncSidebarSelection();
   if(!list.children.length)list.innerHTML='<div class="list-state">No matching tasks</div>';
   // List refresh and the navigation paint replace rows. Keep keyboard focus on its logical target.
   const restore=rowId?list.querySelector(`.thread-item[data-id="${CSS.escape(rowId)}"]${wasDelete?' .thread-delete':''}`):
@@ -730,7 +836,7 @@ async function openThread(id,fallbackSummary=null,restoring=false){
   if(!deferred){
     resetActiveThreadSync();
     mobileState("active",id);
-    if(provisional){prepareThread(summary);renderHeader();renderThreads()}
+    if(provisional){prepareThread(summary);renderHeader();syncSidebarSelection(true)}
     else {beginComposerDraft();setActiveTurnId('')}
   }
   const generation=activeThreadSyncGeneration;
@@ -754,7 +860,7 @@ async function openThread(id,fallbackSummary=null,restoring=false){
     state.active=thread;
     rememberActiveThread(thread.id);
     renderHeader();
-    renderThreads();
+    if(!provisional)syncSidebarSelection(true);
     paintReadHistory(thread,root);
     renderPendingRequests();
     addHistoryControl(id,result.nextCursor);
@@ -1606,6 +1712,11 @@ async function submitPrompt(event) {
 function threadSummarySignature(threads){return JSON.stringify(threads.map(thread=>[thread.id,thread.updatedAt,thread.recencyAt,thread.status,thread.cwd,thread.sidebarProject]))}
 function applyThreadSummaries(threads){
   const previousKey=currentSidebarProjectKey();
+  // Recency has second precision. Preserve the previous order for ties,
+  // including when a poll returns the same threads in a different order.
+  const positions=new Map(state.threads.map((thread,index)=>[thread.id,index]));
+  threads.sort((a,b)=>threadRecency(b)-threadRecency(a)||
+    (positions.get(a.id)??positions.size)-(positions.get(b.id)??positions.size));
   const nextSignature=threadSummarySignature(threads),changed=nextSignature!==threadListSignature;
   threadListSignature=nextSignature;
   state.threads=threads;
