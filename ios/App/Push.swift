@@ -166,10 +166,15 @@ final class Push: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
         willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         let thread = notification.request.content.userInfo["threadId"] as? String
-        let quiet = await MainActor.run {
-            !enabled || (preferences.silenceActive && thread != nil && scene?.visibleThread == thread)
+        let completed = notification.request.content.userInfo["event"] as? String == "completed"
+        return await MainActor.run {
+            guard enabled else { return [] }
+            if preferences.silenceActive && thread != nil && scene?.visibleThread == thread {
+                let chime = UserDefaults.standard.object(forKey: "visibleCompletionSound") as? Bool ?? true
+                return completed && preferences.completed && chime ? [.sound] : []
+            }
+            return [.banner, .sound]
         }
-        return quiet ? [] : [.banner, .sound]
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,

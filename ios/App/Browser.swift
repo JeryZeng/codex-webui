@@ -272,7 +272,7 @@ final class Browser: UIViewController, WKUIDelegate, WKNavigationDelegate {
             if recentAlerts.count > 64 { recentAlerts.removeFirst() }
             let content = UNMutableNotificationContent()
             if let thread = body["threadId"] as? String {
-                content.userInfo = ["threadId": thread, "turnId": String(tag.dropFirst("codex-turn-".count))]
+                content.userInfo = ["threadId": thread, "event": status ?? "completed", "turnId": String(tag.dropFirst("codex-turn-".count))]
             }
             content.title = "Codex Mobile"
             content.body = "有一项任务已结束。"

@@ -7,6 +7,7 @@ struct Settings: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var narrow = false
     private var stacked: Bool { narrow || typeSize >= .xxLarge }
+    @AppStorage("visibleCompletionSound") private var visibleCompletionSound = true
     @State private var copied = false
     @ObservedObject private var push = Push.shared
     @State private var confirmRotation = false
@@ -95,7 +96,10 @@ struct Settings: View {
                                     Text("启用后，所选信息会通过 Apple 推送，可能显示在锁屏上。私密问题始终隐藏。")
                                 }
                                 Section {
-                                    Toggle("正在查看的会话静音", isOn: $push.preferences.silenceActive)
+                                    Toggle("隐藏当前会话通知", isOn: $push.preferences.silenceActive)
+                                    if push.preferences.silenceActive && push.preferences.completed {
+                                        Toggle("保留任务完成提示音", isOn: $visibleCompletionSound)
+                                    }
                                 } footer: {
                                     Text(push.message)
                                 }
