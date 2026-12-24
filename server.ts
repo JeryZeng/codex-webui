@@ -958,6 +958,13 @@ function createBackend(win: typeof windows) {
       });
       return;
     }
+    if (url.pathname === "/vendor/mermaid.min.js") {
+      const file = resolve(appRoot, "node_modules/mermaid/dist/mermaid.min.js");
+      if (!existsSync(file)) { res.writeHead(404); res.end(); return; }
+      res.writeHead(200, { "content-type": mime[".js"], "cache-control": "private, no-cache" });
+      res.end(readFileSync(file));
+      return;
+    }
     if (url.pathname.startsWith("/vendor/katex/")) {
       let relative;
       try { relative = decodeURIComponent(url.pathname.slice("/vendor/katex/".length)); }
@@ -1130,9 +1137,9 @@ server.on("upgrade", (req, socket, head) => {
 });
 
 const frontendBuild = await Bun.build({
-  entrypoints: [resolve(publicDir, "app.js")],
+  entrypoints: [resolve(publicDir, "app.js"), resolve(publicDir, "markdown-preview.js")],
   outdir: publicDir,
-  naming: "app.bundle.js",
+  naming: "[name].bundle.js",
   target: "browser",
   minify: false,
 });

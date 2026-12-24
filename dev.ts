@@ -3,7 +3,7 @@ const root = import.meta.dir;
 const commands = [
   {
     name: "frontend",
-    args: ["bun", "build", "public/app.js", "--target=browser", "--outfile=public/app.bundle.js", "--watch", "--no-clear-screen"],
+    args: ["bun", "build", "public/app.js", "public/markdown-preview.js", "--target=browser", "--outdir=public", "--entry-naming=[name].bundle.js", "--watch", "--no-clear-screen"],
   },
   {
     name: "server",
