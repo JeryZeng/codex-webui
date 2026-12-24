@@ -2,28 +2,38 @@
   window.codexMobileAdaptive = true;
   const send = payload => window.webkit.messageHandlers.mobile.postMessage(payload);
   // The selection can disappear as soon as the native edit menu is dismissed.
-  let pendingQuote;
+  let pendingQuote, expiry;
+  function resetQuote() {
+    clearTimeout(expiry);
+    pendingQuote = null;
+  }
   window.codexSelection = {
     prepare() {
-      pendingQuote = null;
       const selection = window.getSelection();
       const prompt = document.querySelector('#prompt');
       if (!prompt || !selection?.rangeCount || selection.isCollapsed) return null;
+      const previous = pendingQuote;
+      resetQuote();
       const node = selection.getRangeAt(0).commonAncestorContainer;
       const owner = node instanceof Element ? node : node.parentElement;
       const message = owner?.closest('#conversation .message-text, #conversation .user-message');
-      if (!message || owner.closest('textarea,input,[contenteditable="true"]')) return null;
+      if (!message || owner.closest('textarea,input,[contenteditable="true"],.question-card')) return null;
       const text = selection.toString().replace(/\r\n?/g, '\n');
       if (!text.trim()) return null;
-      const id = crypto.randomUUID();
+      const id = previous?.message === message && previous.text === text
+        ? previous.id : (crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join("-"));
       pendingQuote = {id, message, text, prompt};
-      setTimeout(() => { if (pendingQuote?.id === id) pendingQuote = null; }, 120000);
       return id;
     },
+    insertCurrent() {
+      const id = this.prepare() ?? pendingQuote?.id;
+      return this.insert(id);
+    },
+    reset: resetQuote,
     insert(id) {
       if (!pendingQuote || pendingQuote.id !== id) return false;
       const {message, text, prompt} = pendingQuote;
-      pendingQuote = null;
+      resetQuote();
       if (!message.isConnected || !prompt.isConnected || prompt.disabled || prompt.readOnly) return false;
       const draft = prompt.value;
       const gap = !draft || draft.endsWith('\n\n') ? '' : draft.endsWith('\n') ? '\n' : '\n\n';
@@ -37,6 +47,15 @@
       return true;
     }
   };
+
+  document.addEventListener('selectionchange', () => {
+    if (!window.codexSelection.prepare() && pendingQuote) {
+      clearTimeout(expiry);
+      expiry = setTimeout(resetQuote, 1500);
+    }
+  });
+  document.addEventListener('pointerdown', resetQuote, true);
+  document.addEventListener('pagehide', resetQuote);
 
   // The app's opt-in switch and iOS permission both gate actual delivery.
   // Forward only completion IDs, never titles, message bodies or URLs.

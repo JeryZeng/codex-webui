@@ -115,7 +115,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func routeNotification() {
-        guard let target = Push.shared.destination else { return }
+        guard window?.windowScene?.activationState == .foregroundActive,
+              let target = Push.shared.destination else { return }
+        tabs?.dismiss(animated: false)
         tabs?.selectedIndex = 0
         codex.popToRootViewController(animated: false)
         (codex.viewControllers.first as? Browser)?.open(target)

@@ -82,12 +82,33 @@ private final class MessageHandler: NSObject, WKScriptMessageHandler, WKScriptMe
     }
 }
 
+// Install the action directly in WebKit's responder chain. Building the menu
+// must not depend on a round trip to a suspended web content process.
+private final class ConversationWebView: WKWebView {
+    var canQuote: (() -> Bool)?
+
+    override func buildMenu(with builder: UIMenuBuilder) {
+        defer { super.buildMenu(with: builder) }
+        guard builder.system == .context, canQuote?() == true, let page = url else { return }
+        let action = UIAction(title: "引用到输入框", image: UIImage(systemName: "text.quote")) { [weak self] _ in
+            guard let self, self.url == page, self.canQuote?() == true else { return }
+            self.evaluateJavaScript("window.codexSelection?.insertCurrent()")
+        }
+        let quote = UIMenu(options: .displayInline, children: [action])
+        if builder.menu(for: .standardEdit) != nil {
+            builder.insertSibling(quote, beforeMenu: .standardEdit)
+        } else {
+            builder.insertChild(quote, atStartOfMenu: .root)
+        }
+    }
+}
+
 final class Browser: UIViewController, WKUIDelegate, WKNavigationDelegate {
     private let session: WebSession
     private let startURL: URL
     private let home: Bool
     private let trusted: Bool
-    private let web: WKWebView
+    private let web: ConversationWebView
     private let failure = FailureView()
     private let progress = UIProgressView(progressViewStyle: .bar)
     private var observation: NSKeyValueObservation?
@@ -95,7 +116,10 @@ final class Browser: UIViewController, WKUIDelegate, WKNavigationDelegate {
     private var recentAlerts = [String]()
     private(set) var activeThread: String?
     private(set) var ready = false
-    private var routing = false
+    private var routing: String?
+    private var routeToken = UUID()
+    private var routeAttempt = 0
+    private var routeTask: Task<Void, Never>?
     var onReady: (() -> Void)?
     var reconnect: (() -> Void)?
 
@@ -117,33 +141,20 @@ final class Browser: UIViewController, WKUIDelegate, WKNavigationDelegate {
             config.userContentController.addUserScript(WKUserScript(source: "window.codexMobileAlerts=\(enabled);\n" + source, injectionTime: .atDocumentStart,
                                                                     forMainFrameOnly: true))
         }
-        web = WKWebView(frame: .zero, configuration: config)
+        web = ConversationWebView(frame: .zero, configuration: config)
         super.init(nibName: nil, bundle: nil)
         handler.browser = self
+        if home && trusted {
+            web.canQuote = { [weak self] in
+                guard let self, let page = self.web.url, self.session.owns(page),
+                      self.navigationController?.topViewController === self else { return false }
+                return true
+            }
+        }
         hidesBottomBarWhenPushed = !home
     }
 
     required init?(coder: NSCoder) { fatalError() }
-
-    override func buildMenu(with builder: UIMenuBuilder) {
-        super.buildMenu(with: builder)
-        guard home, trusted, builder.system == .context, let page = web.url, session.owns(page) else { return }
-        // WebKit owns the selection. Only pass an opaque selection ID across the bridge.
-        let quote = UIDeferredMenuElement.uncached { [weak self] completion in
-            guard let self else { completion([]); return }
-            self.web.evaluateJavaScript("window.codexSelection?.prepare()") { [weak self] value, _ in
-                guard let self, let id = value as? String else { completion([]); return }
-                let action = UIAction(title: "引用到输入框", image: UIImage(systemName: "text.quote")) { [weak self] _ in
-                    guard let self, self.web.url == page, self.navigationController?.topViewController === self else { return }
-                    self.web.callAsyncJavaScript("return window.codexSelection?.insert(id)",
-                                                arguments: ["id": id], in: nil, in: .page, completionHandler: nil)
-                }
-                completion([action])
-            }
-        }
-        let menu = UIMenu(options: .displayInline, children: [quote])
-        builder.insertChild(menu, atStartOfMenu: .root)
-    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -205,22 +216,64 @@ final class Browser: UIViewController, WKUIDelegate, WKNavigationDelegate {
     }
 
     func open(_ target: PushDestination) {
-        guard home, trusted, ready, !routing, session.tunnel.isActive,
-              let page = web.url, session.owns(page) else { return }
-        routing = true
+        guard home, trusted, ready, session.tunnel.isActive,
+              let page = web.url, session.owns(page), routing != target.id else { return }
+        routeTask?.cancel()
+        routing = target.id
+        routeAttempt = 0
+        tryRoute(target)
+    }
+
+    private func tryRoute(_ target: PushDestination) {
+        guard routing == target.id, Push.shared.destination?.id == target.id,
+              ready, UIApplication.shared.applicationState == .active,
+              session.tunnel.isActive, let page = web.url, session.owns(page) else {
+            routing = nil
+            return
+        }
+        routeAttempt += 1
+        let token = UUID()
+        routeToken = token
+        // A backgrounded WebView may still have a stale socket. Bound the wait
+        // even if the original JavaScript promise never settles.
+        routeTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(12)) } catch { return }
+            self?.finishRoute(target, token: token, opened: false)
+        }
         web.callAsyncJavaScript("return await window.codexMobileOpen(target)",
                                 arguments: ["target": target.fields], in: nil, in: .page) { [weak self] result in
-            guard let self else { return }
-            self.routing = false
-            if case .success(let value) = result, value as? Bool == true {
-                Push.shared.handled(target.id)
-            }
-            if Push.shared.destination?.id != target.id { self.onReady?() }
+            let opened = (try? result.get()) as? Bool == true
+            self?.finishRoute(target, token: token, opened: opened)
         }
     }
 
-    private func reload() {
+    private func finishRoute(_ target: PushDestination, token: UUID, opened: Bool) {
+        guard routing == target.id, routeToken == token else { return }
+        routeTask?.cancel()
+        if opened && ready && activeThread == target.fields["threadId"] {
+            routing = nil
+            Push.shared.handled(target.id)
+        } else if routeAttempt < 3 && ready {
+            let attempt = routeAttempt
+            routeToken = UUID()
+            routeTask = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(500 * attempt)) } catch { return }
+                self?.tryRoute(target)
+            }
+        } else {
+            // Keep the destination for the next foreground or reconnect event.
+            routing = nil
+        }
+    }
+
+    private func cancelRoute() {
+        routeTask?.cancel()
+        routing = nil
         ready = false
+    }
+
+    private func reload() {
+        cancelRoute()
         if trusted && !session.tunnel.isActive { reconnect?(); return }
         failure.isHidden = true
         first = true
@@ -228,7 +281,7 @@ final class Browser: UIViewController, WKUIDelegate, WKNavigationDelegate {
     }
 
     private func fail(_ message: String) {
-        ready = false
+        cancelRoute()
         progress.isHidden = true
         failure.show(message) { [weak self] in self?.reload() }
     }
@@ -264,7 +317,7 @@ final class Browser: UIViewController, WKUIDelegate, WKNavigationDelegate {
               let body = message.body as? [String: Any], let kind = body["kind"] as? String else { return }
         if home, kind == "active" || kind == "ready" || kind == "offline" {
             activeThread = body["threadId"] as? String
-            if kind == "offline" { ready = false }
+            if kind == "offline" { cancelRoute() }
             if kind == "ready" { ready = true; onReady?() }
             return
         }
