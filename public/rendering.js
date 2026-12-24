@@ -48,7 +48,11 @@ const MARKDOWN_EXTENSION = /\.(?:md|markdown)$/i;
 export function parseFileReference(href = "") {
   const value = decodeAttribute(href);
   if (!value || /^(?:https?:|mailto:|#)/i.test(value)) return null;
-  const path = value.replace(/^\\\\\?\\(?=[a-z]:)/i, "").replace(/^file:\/\//i, "").replace(/^sandbox:/i, "");
+  // Markdown encodes Windows separators as %5C. Normalize only drive paths,
+  // leaving other escapes (including encoded # and ?) for the file service.
+  let path = value.replace(/^file:\/\//i, "").replace(/^sandbox:/i, "");
+  path = path.replace(/^(?:\\|%5c){1,2}\?(?:\\|%5c)(?=[a-z]:)/i, "");
+  if (/^\/?[a-z]:(?:[\\/]|%5c)/i.test(path)) path = path.replace(/\\|%5c/gi, "/");
   const match = path.match(/^([^?#]+?)(?::(\d+)(?:-(\d+))?)?$/);
   if (!match) return null;
   const absoluteOrExplicit = /^(?:\/|~\/|\.{1,2}\/|[A-Za-z]:[\\/])/.test(match[1]);
