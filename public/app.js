@@ -1,6 +1,7 @@
 import { imageButton, isImageFile, maxImageBytes, readImage, userInputParts } from './user-attachments.js';
 import { completionSound } from './completion-sound.js';
 import { composerDrafts } from './composer-drafts.js';
+import { paintMessage, resetQuote } from './selection-quote.js';
 import { installSidebarSwipe } from './sidebar-swipe.js';
 import { messageQueue } from './message-queue.js';
 import { questionForm, asyncQuestions, parseQuestionReply, renderQuestionReply, formatQuestionReply } from "./question-form.js";
@@ -348,7 +349,7 @@ async function restoreLastThread() {
     catch { /* Fall back to the current WebView if the app store is unavailable. */ }
   }
   if (!id || generation !== activeThreadSyncGeneration || state.active || !state.connected) return;
-  return openThread(id, null, true);
+  return openThread(id, null, 'restore');
 }
 function startNewTask(){
   const wasReading=Boolean(state.active||$('#conversation').getAttribute('aria-busy')==='true');
@@ -826,9 +827,15 @@ $('#conversation').addEventListener('scroll', event => {
   historyScrollTop = top;
 }, {passive: true});
 
-async function openThread(id,fallbackSummary=null,restoring=false){
+function threadIsOpen(id, allowPending = false) {
+  const root = $('#conversation');
+  return state.active?.id === id && (allowPending || root.getAttribute('aria-busy') !== 'true')
+    && !root.querySelector(':scope > [data-notice=error]');
+}
+async function openThread(id,fallbackSummary=null,source='user'){
+  const restoring=source==='restore';
   setMobileSidebarOpen(false);
-  if (state.active?.id === id && !$('#conversation').querySelector(':scope > [data-notice=error]')) return true;
+  if (threadIsOpen(id, source !== 'notification')) return true;
   finishConversationRead();
   const navigationRequest=threadNavigationRequestGate.next();
   const listedSummary=state.threads.find(x=>x.id===id),summary=listedSummary||fallbackSummary;
@@ -836,7 +843,7 @@ async function openThread(id,fallbackSummary=null,restoring=false){
   const root=$('#conversation');
   if(!deferred){
     resetActiveThreadSync();
-    mobileState("active",id);
+    mobileState("active",null);
     if(provisional){prepareThread(summary);renderHeader();syncSidebarSelection(true)}
     else {beginComposerDraft();setActiveTurnId('')}
   }
@@ -882,7 +889,11 @@ async function openThread(id,fallbackSummary=null,restoring=false){
       return false;
     }
     if(deferred){toast(e?.message||'Could not load side task');return false}
-    if(!summary||state.active?.id!==id){if(!state.active)showEmpty();return false}
+    if(!summary||state.active?.id!==id){
+      if(!state.active)showEmpty();
+      if(source==='notification' && state.connected && !e?.silentTransportSwitch)toast(t('Could not open this conversation'));
+      return false;
+    }
     if(root.querySelector('.turn'))toast('Could not load history. Send a message to start fresh.');
     else root.replaceChildren(conversationNotice('Could not load history. Send a message to start fresh.','error'));
     return false;
@@ -1119,7 +1130,7 @@ function upsertItem(item,turnId,root=$('#conversation'),live=true,steering){
       body.append(card);
     }
     syncAsyncQuestions(turnId);
-  }else if(item.type==='agentMessage'){const timeline=ensureTurnTimeline(turnId,root),body=el.querySelector('.message-text'),text=agentMessageText(item,body.dataset.raw??''),cwd=imageCwd(item);placeAgentMessage(el,item,timeline);body.dataset.raw=text;body.innerHTML=renderAssistantMarkdown(text,{cwd})+renderItemImages(item,{cwd,className:'message-image-grid structured-message-images',excludeText:text});syncWorkedForDivider(turnId)}
+  }else if(item.type==='agentMessage'){const timeline=ensureTurnTimeline(turnId,root),body=el.querySelector('.message-text'),text=agentMessageText(item,body.dataset.raw??''),cwd=imageCwd(item);placeAgentMessage(el,item,timeline);body.dataset.raw=text;paintMessage(body,renderAssistantMarkdown(text,{cwd})+renderItemImages(item,{cwd,className:'message-image-grid structured-message-images',excludeText:text}));syncWorkedForDivider(turnId)}
   if(item.type==='imageGeneration'){const html=renderItemImages(item,{cwd:imageCwd(item),className:'generated-image-grid'});el.innerHTML=html||`<div class="generated-image-pending ${item.status==='inProgress'?'loading-shimmer':''}">${item.status==='failed'?'Image generation failed':'Generating image'}</div>`}
   if(item.type==='fileChange'){for(const ch of item.changes||[]){const path=ch.path||ch.filePath||'Changed file';state.changes.set(path,ch)}syncTurnReviewFromItems(turnId);renderChanges()}
   if(item.type==='collabAgentToolCall'||item.type==='subAgentActivity')updateSideTasks(item)
@@ -1314,7 +1325,7 @@ function onNotification(method,p){
   else if(method==='turn/started'){if(!p.threadId||p.threadId===state.active?.id)setActiveTurnId(p.turn?.id||'');scrollBottom();scheduleActiveThreadSync(0)}
   else if(method==='item/started')upsertItem({...p.item,status:'inProgress'},p.turnId);
   else if(method==='item/completed'){const status=['failed','declined','interrupted','cancelled','canceled'].includes(p.item?.status)?p.item.status:'completed';upsertItem({...p.item,status},p.turnId)}
-  else if(method==='item/agentMessage/delta'){let el=state.items.get(p.itemId);if(!el){upsertItem({id:p.itemId,type:'agentMessage',text:''},p.turnId);el=state.items.get(p.itemId)}const body=el.querySelector('.message-text');body.dataset.raw=(body.dataset.raw||'')+p.delta;body.innerHTML=renderAssistantMarkdown(body.dataset.raw,{cwd:imageCwd()});scrollBottom()}
+  else if(method==='item/agentMessage/delta'){let el=state.items.get(p.itemId);if(!el){upsertItem({id:p.itemId,type:'agentMessage',text:''},p.turnId);el=state.items.get(p.itemId)}const body=el.querySelector('.message-text');body.dataset.raw=(body.dataset.raw||'')+p.delta;paintMessage(body,renderAssistantMarkdown(body.dataset.raw,{cwd:imageCwd()}));scrollBottom()}
   else if(method==='item/reasoning/summaryPartAdded')upsertReasoningDelta(p,null);
   else if(method==='item/reasoning/summaryTextDelta')upsertReasoningDelta(p,'summary');
   else if(method==='item/reasoning/textDelta')upsertReasoningDelta(p,'content');
@@ -1379,22 +1390,20 @@ function mobileState(kind,threadId=state.active?.id){
 window.codexMobileOpen=async({threadId,turnId,requestKey})=>{
   if(!state.connected||typeof threadId!=='string'||!threadId)return false;
   setMobileSidebarOpen(false);
-  closeImageViewer();
+  if($('#settingsDialog').open)closeSettings();
+  for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();
   if(!$('#sidePanel').hidden)setSidePanelOpen(false,false);
   if(!$('#summaryPanel').hidden)setSummaryPanelOpen(false);
   if(!$('#bottomPanel').hidden)setBottomPanelOpen(false);
-  if(state.active?.id!==threadId){
-    if(!await openThread(threadId)){
-      if(!state.connected)return false;
-      toast(t('Could not open this conversation'));
-      return true;
-    }
-  }else await syncActiveThread();
-  if(!state.connected)return false;
-  if(state.active?.id!==threadId)return true;
+  // A provisional sidebar selection is not a loaded conversation. A push
+  // must supersede an in-flight restore, even when both target the same ID.
+  if(threadIsOpen(threadId))await syncActiveThread();
+  else if(!await openThread(threadId,null,'notification'))return false;
+  if(!state.connected||!threadIsOpen(threadId))return false;
   renderPendingRequests();
   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-  if(state.active?.id!==threadId)return true;
+  if(!state.connected||!threadIsOpen(threadId))return false;
+  mobileState('active',threadId);
   const req=requestKey&&[...pendingRequests.values()].find(r=>r.requestKey===requestKey&&r.params.threadId===threadId);
   const card=req?state.requestCards.get(req.id)?.card:requestKey?.startsWith('async:')?
     state.items.get(requestKey.slice(6))?.querySelector('.question-card:not([hidden])'):null;
@@ -1531,6 +1540,7 @@ function openNewDraft() {
 }
 
 function beginComposerDraft() {
+  resetQuote();
   composerDraftId++;
   activeAttachmentController?.abort();
 }
@@ -1763,7 +1773,8 @@ function resizePrompt(){const e=$('#prompt');e.style.height='auto';e.style.heigh
 function scrollBottom(){
   requestAnimationFrame(()=>{
     const root=$('#conversation');
-    if(!readingHistory)root.scrollTop=root.scrollHeight;
+    const selection=window.getSelection();
+    if(!readingHistory && (selection?.isCollapsed || !root.contains(selection?.anchorNode)))root.scrollTop=root.scrollHeight;
   });
 }
 let openingObserver;
