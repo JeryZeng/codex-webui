@@ -5,6 +5,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect, createServer, type ClientHttp2Session } from "node:http2";
 import { APNs, apnsConfig, apnsSender } from "../apns-service";
+import { notificationText } from "../public/notification-text.js";
+
+test("notification previews keep readable words and literal code without Markdown", () => {
+  expect(notificationText("## **发布**\n> 已完成。\n- [x] [详情](./report.md)\n- ![结果](img.png)"))
+    .toBe("发布 已完成。 详情 结果");
+  expect(notificationText("**完成！**刷新页面。\n\n---\n\n~~旧版~~ *新版* &amp; `a_b`"))
+    .toBe("完成！刷新页面。 旧版 新版 & a_b");
+  expect(notificationText("列 A | 列 B\n--- | ---\n1 | 2\n\n```js\nx = a ** b\n```"))
+    .toBe("列 A 列 B 1 2 x = a ** b");
+  expect(notificationText("PR #12: a * b + C:\\src\\my_file.ts")).toBe("PR #12: a * b + C:\\src\\my_file.ts");
+  expect(notificationText("[**成功**](" + "a".repeat(520) + ") 🚀继续", 4)).toBe("成功 🚀");
+  expect(notificationText("---\n\n![](image.png)")).toBe("");
+});
 
 const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
 const env = {
@@ -143,5 +156,14 @@ test("request alerts respect device settings, redact private questions and route
     const preview = alerts.find(alert => alert.device === "c").aps.alert;
     expect(preview.title).toBe("Mobile layout");
     expect(preview.body).toBe("任务已完成\nAll tests passed. " + "好".repeat(122));
+    await service.completed({threadId:"thread",turn:{id:"markdown",status:"completed"}},
+      "# **Mobile** layout", "已修复 `test_file.js`，请看[说明](./doc.md)。");
+    const result = alerts.find(a => a.device === "c" && a.turnId === "markdown");
+    expect(result.aps.alert).toEqual({title:"Mobile layout", body:"任务已完成\n已修复 test_file.js，请看说明。"});
+    expect(result.threadId).toBe("thread");
+    await service.requested({...request,requestKey:"formatted",params:{...params,questions:[{question:"**选择** `A`？"}]}});
+    expect(alerts.find(a => a.device === "c" && a.requestKey === "formatted").aps.alert.body).toBe("等待你回答问题\n选择 A？");
+    await service.completed({threadId:"thread",turn:{id:"failed",status:"failed",error:{message:"**失败**\n> 重试"}}});
+    expect(alerts.find(a => a.device === "c" && a.turnId === "failed").aps.alert.body).toBe("任务执行失败\n失败 重试");
   } finally { rmSync(dir, {recursive:true,force:true}); }
 });

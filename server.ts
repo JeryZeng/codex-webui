@@ -2,6 +2,7 @@ import { windowsRuntime, mountPath, drivePath, mountedFile, windowsDisplayPath }
 import { DaemonClient } from "./daemon-client";
 import { ThreadRouter } from "./thread-router";
 import { recallQueued, steerQueued } from "./queued-message";
+import { notificationSourceLimit } from "./public/notification-text.js";
 import { createHash } from "node:crypto";
 import { statSync, createReadStream, existsSync, readFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -199,7 +200,7 @@ function createBackend(win: typeof windows) {
   function rememberPreview(cache: Map<string, string>, id: string, value: unknown) {
     if (!apns || !id || typeof value !== "string") return;
     cache.delete(id);
-    if (value) cache.set(id, value.slice(0, 420));
+    if (value) cache.set(id, value.slice(0, notificationSourceLimit));
     if (cache.size > 512) cache.delete(cache.keys().next().value!);
   }
   const threadPaths = new Map<string, string>();

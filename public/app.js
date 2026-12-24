@@ -3,6 +3,7 @@ const apiFetch = (path,init) => fetch(endpoint(path),init);
 import { commandSuggestions, submittedCommand, collaborationSettings, agentPath, loadAgentThreads } from './slash-commands.js';
 import { imageButton, isImageFile, maxImageBytes, readImage, userInputParts } from './user-attachments.js';
 import { completionSound } from './completion-sound.js';
+import { notificationText } from './notification-text.js';
 import { composerDrafts } from './composer-drafts.js';
 import { paintMessage, resetQuote } from './selection-quote.js';
 import { installPanelResize } from './mobile-panel.js';
@@ -327,7 +328,7 @@ function maybeNotifyTaskCompleted(p) {
   const thread = state.threads.find(x => x.id === p.threadId);
   try {
     new Notification(t('Task completed'), {
-      body:thread?.name || t('Task completed'), tag:`codex-turn-${p.turn?.id || Date.now()}`,
+      body:notificationText(thread?.name) || t('Task completed'), tag:`codex-turn-${p.turn?.id || Date.now()}`,
       data:{threadId:pushThread(p.threadId), status:p.turn?.status},
     });
   } catch {}

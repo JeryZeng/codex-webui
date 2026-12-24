@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { connect, type ClientHttp2Session } from "node:http2";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
+import { notificationText } from "./public/notification-text.js";
 
 type Config = { team: string; keyId: string; topic: string; environment: string; file: string; jwt: () => string };
 type Result = { status: number; reason?: string };
@@ -16,8 +17,6 @@ const defaults = {
   showTitle: true, showContent: false,
 };
 type Device = { id: string; token: string; updated: number; preferences?: typeof defaults };
-const excerpt = (value: unknown, limit: number) => typeof value === "string"
-  ? Array.from(value.slice(0, limit * 3).replace(/\s+/g, " ").trim()).slice(0, limit).join("") : "";
 type Route = { threadId: string; turnId: string; requestKey?: string };
 type Sender = (token: string, payload: string, collapse: string) => Promise<Result>;
 const encode = (obj: object) => Buffer.from(JSON.stringify(obj)).toString("base64url");
@@ -160,6 +159,8 @@ export class APNs {
     this.recent.add(id);
     if (this.recent.size > 1024) this.recent.delete(this.recent.values().next().value!);
     const queue = this.devices.filter(device => device.preferences?.[event] !== false);
+    const heading = queue.some(d => d.preferences?.showTitle) ? notificationText(title, 48) : "";
+    const preview = queue.some(d => d.preferences?.showContent) ? notificationText(content, 140) : "";
     let failures = 0;
     const worker = async () => {
       while (queue.length) {
@@ -167,9 +168,9 @@ export class APNs {
         if (!this.devices.includes(device)) continue;
         try {
           const prefs = device.preferences;
-          const detail = prefs?.showContent ? excerpt(content, 140) : "";
+          const detail = prefs?.showContent ? preview : "";
           const alert = {
-            title: (prefs?.showTitle && excerpt(title, 48)) || "Codex Mobile",
+            title: (prefs?.showTitle && heading) || "Codex Mobile",
             body: labels[event] + (detail ? "\n" + detail : ""),
           };
           // Older installations opted in to status text only.
