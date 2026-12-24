@@ -1,4 +1,4 @@
-import { commandSuggestions, submittedCommand, collaborationSettings } from './slash-commands.js';
+import { commandSuggestions, submittedCommand, collaborationSettings, agentPath, loadAgentThreads } from './slash-commands.js';
 import { imageButton, isImageFile, maxImageBytes, readImage, userInputParts } from './user-attachments.js';
 import { completionSound } from './completion-sound.js';
 import { composerDrafts } from './composer-drafts.js';
@@ -359,7 +359,7 @@ function startNewTask(){
 }
 function useSelectedFolder(){if(!folderBrowse.selected)return;setWorkspace(folderBrowse.selected);$('#folderDialog').close();startNewTask()}
 function useProjectless(){setProjectless();$('#folderDialog').close();startNewTask()}
-function titleOf(t){return (t.name||t.preview||'Untitled task').replace(/\s+/g,' ').trim().slice(0,110)}
+function titleOf(t){return (t.name||agentPath(t)||t.agentNickname||t.preview||'Untitled task').replace(/\s+/g,' ').trim().slice(0,110)}
 function shortPath(path=''){const home=state.config.home;return home&&path.startsWith(home)?'~'+path.slice(home.length):path}
 function withSidebarProject(thread){
   if(!thread.projectId&&(thread.projectless||thread.workspaceKind==='projectless'))return {...thread,sidebarProject:undefined};
@@ -1519,6 +1519,32 @@ function commandDialog(title, text, name) {
     resolve(dialog.returnValue==='save'?field.value.trim():'');
   },{once:true}));
 }
+async function showSubagents(thread,current) {
+  const threads=await loadAgentThreads(thread,rpc,current);
+  if(!current())return;
+  if(threads.length<2){commandDialog('Subagents',t('No subagents in this chat'));return}
+  const list=document.createDocumentFragment();
+  const statuses={active:'Running',idle:'Idle',notLoaded:'Not loaded',systemError:'Error'};
+  for(const [index,target] of threads.entries()){
+    const selected=target.id===thread.id;
+    const label=index===0?t('Main chat'):titleOf(target);
+    const status=statuses[target.status?.type];
+    const detail=[index===0?titleOf(target):target.agentNickname,target.agentRole,status&&t(status)]
+      .filter(value=>value && value!==label).join(' · ');
+    const button=document.createElement('button');
+    button.type='button';
+    button.className='autocomplete-item'+(selected?' selected':'');
+    button.dataset.threadId=target.id;
+    if(selected)button.setAttribute('aria-current','true');
+    button.innerHTML=`<span class="autocomplete-copy"><strong class="autocomplete-title">${selected?'✓ ':''}${escapeHtml(label)}</strong><small class="autocomplete-description">${escapeHtml(detail)}</small></span>`;
+    button.onclick=()=>{
+      $('#commandDialog').close();
+      if(!selected && current())void openThread(target.id,target);
+    };
+    list.append(button);
+  }
+  commandDialog('Subagents',list);
+}
 function updateChatName(threadId,name) {
   const entry=state.threads.find(thread=>thread.id===threadId);
   if(entry)entry.name=name;
@@ -1561,6 +1587,7 @@ async function runComposerCommand(item) {
   try {
     switch(id) {
       case 'resume': setSidebarSearchOpen(true); break;
+      case 'subagents': await showSubagents(thread,current); break;
       case 'model': case 'reasoning': openModelMenu(); break;
       case 'permissions': openPermissionMenu(); break;
       case 'project': openFolderPicker(); break;

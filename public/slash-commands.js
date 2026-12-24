@@ -2,6 +2,7 @@
 const catalog = [
   ['new', 'New chat', 'Start a new chat in this project', 'plus'],
   ['resume', 'Search chats', 'Resume a saved chat', 'search'],
+  ['subagents', 'Subagents', 'Switch between the main chat and its subagents', 'messageSquare', true],
   ['model', 'Model', 'Choose model and reasoning effort', 'wrench'],
   ['plan', 'Plan mode', 'Toggle plan mode', 'list'],
   ['permissions', 'Permissions', 'Choose what Codex can do', 'shield'],
@@ -34,8 +35,54 @@ export function commandSuggestions(query, active) {
 export function submittedCommand(text) {
   const match=text.trim().match(/^[/／]([a-z]+)$/i);
   if(!match)return null;
-  const name=match[1].toLowerCase();
+  const token=match[1].toLowerCase();
+  const name=token==='subagent'?'subagents':token;
   return catalog.find(item=>item.id===name) || null;
+}
+
+export function agentPath(thread) {
+  return thread.source?.subAgent?.thread_spawn?.agent_path;
+}
+
+function parentId(thread) {
+  return thread.parentThreadId || thread.source?.subAgent?.thread_spawn?.parent_thread_id;
+}
+
+export async function loadAgentThreads(active, rpc, current) {
+  // A persisted subagent may have its own sessionId. Follow spawn links only,
+  // never forkedFromId or the currently visible page of conversation history.
+  const family=new Map([[active.id,active]]);
+  let root=active;
+  while(parentId(root)){
+    const threadId=parentId(root);
+    if(family.has(threadId))throw new Error('Invalid subagent ancestry');
+    const {thread}=await rpc('thread/read',{threadId,includeTurns:false});
+    if(!current())return [];
+    if(thread?.id!==threadId)throw new Error('Invalid parent thread');
+    root=thread;
+    family.set(root.id,root);
+  }
+  const candidates=new Map();
+  let cursor=null;
+  do {
+    const page=await rpc('thread/list',{
+      ancestorThreadId:root.id,sourceKinds:['subAgentThreadSpawn'],limit:100,cursor,
+    });
+    if(!current())return [];
+    for(const child of page.data) {
+      const parent=parentId(child);
+      if(!parent || !child.id)continue;
+      if(!candidates.has(parent))candidates.set(parent,[]);
+      candidates.get(parent).push(child);
+    }
+    if(cursor===page.nextCursor)break;
+    cursor=page.nextCursor;
+  } while(cursor);
+  // Include only reachable descendants even if an older server ignores the filter.
+  for(const id of family.keys()){
+    for(const child of candidates.get(id)||[])if(!family.has(child.id))family.set(child.id,child);
+  }
+  return [root,...[...family.values()].filter(thread=>thread.id!==root.id)];
 }
 
 export function collaborationSettings(enabled,model,effort) {

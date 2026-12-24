@@ -15,12 +15,15 @@ try {
   const bridge=join(root,'ios/App/Bridge.js');
   if(existsSync(bridge))await page.addInitScript({path:bridge});
   const thread={id:'old',name:'Previous',cwd:'/example',status:{type:'idle'},canAcceptDirectInput:true};
+  const agent={id:'worker',parentThreadId:'old',agentNickname:'Worker',cwd:'/example',status:{type:'active'},
+    source:{subAgent:{thread_spawn:{agent_path:'/root/worker'}}}};
+  let agents=[];
   await page.routeWebSocket('**/ws',ws=>{
     ws.onMessage(raw=>{
       const {id,method,params}=JSON.parse(raw);
       const results={
-        'thread/list':{data:[thread]},
-        'thread/read':{thread:{...thread,id:params?.threadId}},
+        'thread/list':{data:params?.ancestorThreadId==='old'?agents:[thread]},
+        'thread/read':{thread:params?.threadId===agent.id?agent:{...thread,id:params?.threadId}},
         'thread/resume':{thread},
         'thread/turns/list':{data:[]},
         'host/thread/fork':{thread:{...thread,id:'fork'}},
@@ -63,6 +66,28 @@ try {
   await page.waitForFunction(()=>window.__codexWebuiDebug.state.active===null);
   assert.deepEqual(actions,[]);
   await open();
+  await prompt.fill('/sub');
+  await choose('subagents');
+  await page.waitForSelector('#commandDialog[open]');
+  assert.match(await page.locator('#commandOutput').innerText(),/No subagents|没有子代理/);
+  await page.tap('#commandClose');
+  agents=[agent];
+  await page.evaluate(()=>window.__codexWebuiDebug.notify('turn/started',{threadId:'old',turn:{id:'busy2'}}));
+  await prompt.fill('/subagent');
+  await page.tap('#sendButton');
+  await page.waitForSelector('#commandDialog[open]');
+  assert.equal(await page.locator('#commandOutput [aria-current]').getAttribute('data-thread-id'),'old');
+  const worker=page.locator('#commandOutput [data-thread-id="worker"]');
+  assert.match(await worker.innerText(),/Worker/);
+  await worker.tap();
+  await page.waitForFunction(()=>window.__codexWebuiDebug.state.active?.id==='worker');
+  assert.equal(await prompt.inputValue(),'');
+  await prompt.fill('/subagents');
+  await choose('subagents');
+  await page.tap('#commandOutput [data-thread-id="old"]');
+  await page.waitForFunction(()=>window.__codexWebuiDebug.state.active?.id==='old' && !document.querySelector('#conversation[aria-busy="true"]'));
+  assert.equal(await prompt.inputValue(),'');
+  assert.deepEqual(actions,[]);
   await prompt.fill('/model');
   await choose('model');
   await page.waitForSelector('#modelMenu:not([hidden])');

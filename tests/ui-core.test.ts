@@ -1,4 +1,4 @@
-import { commandSuggestions, submittedCommand } from "../public/slash-commands.js";
+import { commandSuggestions, submittedCommand, loadAgentThreads } from "../public/slash-commands.js";
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_TURN_PAGE_SIZE, applyComposerSuggestion, createLatestRequestGate, createTurnWindow, filterAppModels, formatMessageTime, getComposerAutocomplete, resolveComposerPlaceholder, selectModelState } from "../public/ui-core.js";
 
@@ -118,9 +118,32 @@ describe("composer autocomplete", () => {
     expect(new Set(ids).size).toBe(ids.length);
     for(const id of ids) expect(submittedCommand("/"+id)?.id).toBe(id);
     expect(submittedCommand(" ／NEW ")?.id).toBe("new");
+    expect(commandSuggestions("subagent", true).map(i=>i.id)).toEqual(["subagents"]);
+    expect(commandSuggestions("sub", false)).toEqual([]);
+    expect(submittedCommand("／SubAgent")?.id).toBe("subagents");
     for (const value of ["/ne", "see /new", "/new/file", "/new message", "/new\ntext", "@new"]) {
       expect(submittedCommand(value)).toBeNull();
     }
+  });
+
+  test("subagents follow spawn links through paginated descendants, ignoring forks and unrelated trees", async () => {
+    const main={id:"main",forkedFromId:"another"};
+    const parent={id:"agent",parentThreadId:"main"};
+    const active={id:"nested",sessionId:"nested",source:{subAgent:{thread_spawn:{parent_thread_id:"agent"}}}};
+    const result=await loadAgentThreads(active, async (method:string,params:any)=>{
+      if(method==="thread/read"){
+        expect(params.includeTurns).toBe(false);
+        return {thread:params.threadId==="main"?main:parent};
+      }
+      expect(method).toBe("thread/list");
+      expect(params.ancestorThreadId).toBe("main");
+      expect(params.sourceKinds).toEqual(["subAgentThreadSpawn"]);
+      return params.cursor
+        ? {data:[parent,active,{id:"sibling",parentThreadId:"main"}]}
+        : {data:[{id:"child",parentThreadId:"sibling"},{id:"other",parentThreadId:"another"}],nextCursor:"page2"};
+    },()=>true);
+    expect(result[0]).toBe(main);
+    expect(result.map(t=>t.id).sort()).toEqual(["agent","child","main","nested","sibling"]);
   });
 
   test("recognizes an at mention at the cursor and replaces only that token", () => {

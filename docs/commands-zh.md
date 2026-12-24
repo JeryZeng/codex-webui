@@ -30,13 +30,14 @@
 | `/copy` | 复制已加载的最近一条助手回复的 Markdown 原文。剪贴板不可用时显示可选文字。 |
 | `/diff` | 打开对话中记录的文件修改视图，范围限于 WebUI 已收集的变更。 |
 | `/ps` | 查看当前对话的后台终端及命令。 |
+| `/subagents`、`/subagent` | 查看当前主对话及各级子代理的状态，点选切换。勾选项表示当前对话。此指令不会创建子代理。 |
 
 ## 与终端菜单的差异
 
-对照 Codex CLI 0.180.0 一次实际会话的 55 个菜单项，WebUI 实现了其中 18 个同名入口，另有 `/project` 和 `/reasoning` 两个快捷入口。不同账号和配置的终端菜单可能不同。WebUI 不会把指令转交给终端模拟按键，也不支持终端的全部参数。
+对照 Codex CLI 0.180.0 一次实际会话的 55 个菜单项，WebUI 实现了其中 19 个同名入口，另有 `/project` 和 `/reasoning` 两个快捷入口。不同账号和配置的终端菜单可能不同。WebUI 不会把指令转交给终端模拟按键，也不支持终端的全部参数。
 
 这次对照中，以下指令尚无 WebUI 斜杠入口。
 
-- 会话和任务相关的 `/subagents`、`/agents`、`/side`、`/review`、`/archive`、`/delete`、`/worktree`、`/recap`、`/goal`、`/persistent`、`/export`、`/cd`、`/approve`。
+- 会话和任务相关的 `/agents`、`/side`、`/review`、`/archive`、`/delete`、`/worktree`、`/recap`、`/goal`、`/persistent`、`/export`、`/cd`、`/approve`。
 - 模型、账号和集成相关的 `/fast`、`/usage`、`/presets`、`/daybreak`、`/ide`、`/experimental`、`/memories`、`/import`、`/hooks`、`/voice`、`/plugins`、`/logout`。
 - 终端界面和运行环境相关的 `/keymap`、`/vim`、`/raw`、`/tui`、`/daemon`、`/rc`、`/warnings`、`/title`、`/statusline`、`/theme`、`/pets`、`/exit`。
