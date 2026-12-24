@@ -21,6 +21,7 @@ await page.evaluate(()=>{
 });
 
 await page.waitForFunction(()=>document.querySelector('[data-item-id="runtime-command"] .activity-name')?.textContent.includes('Running command'));
+await page.click('[data-turn-id="runtime-turn"] .activity-summary');
 await page.click('[data-item-id="runtime-command"]');
 await page.click('[data-item-id="runtime-interactive"]');
 await page.click('[data-item-id="runtime-file"]');
@@ -59,7 +60,7 @@ await page.evaluate(()=>{
   if(visibleDetails().join('|')!=='a.js, b.js|a.js, c.js'||explore.querySelectorAll('.activity-group').length!==2)
     throw new Error('A late commentary should split the compact list');
   snapshot([reads[0],reads[1],{...before,id:'separate'},reads[2],{...reads[3],status:'failed',exitCode:1}]);
-  if(!explore.querySelector('[data-item-id="rd"].error:not([hidden])')||!explore.lastElementChild.querySelector('.activity-summary-count').textContent.includes('2 · 1 failed'))
+  if(!explore.querySelector('[data-item-id="rd"].error:not([hidden])')||!explore.lastElementChild.querySelector('.activity-summary-failed').textContent.includes('1 failed'))
     throw new Error('Failed commands must stay identifiable in a collapsed group');
   const cmd=id=>({id,type:'commandExecution',command:id,status:'completed',aggregatedOutput:id,exitCode:0});
   const live = (method,item) => api.notify('item/'+method,{turnId:'live-group',item});
@@ -79,21 +80,27 @@ await page.evaluate(()=>{
     button.style.maxWidth = '145px';
     const bounds = count.getBoundingClientRect();
     if (count.textContent.trim() !== expected || !bounds.width || count.scrollWidth > count.clientWidth ||
-        bounds.right > arrow.getBoundingClientRect().left || bounds.right > button.getBoundingClientRect().right)
+        bounds.left < arrow.getBoundingClientRect().right || bounds.right > button.getBoundingClientRect().right)
       throw new Error('Activity count is missing or clipped: ' + expected);
     button.style.removeProperty('max-width');
   }
-  checkCount(summary, '· 10');
-  checkCount(explore.lastElementChild.querySelector('.activity-summary'), '· 2 · 1 failed');
-  if(liveStream.children.length!==1 || !summary.textContent.includes('Running commands · 10') || summary.getAttribute('aria-expanded')!=='false')
+  checkCount(summary, '10 tool calls');
+  checkCount(explore.lastElementChild.querySelector('.activity-summary'), '2 tool calls');
+  if(liveStream.children.length!==1 || !summary.textContent.includes('Running command live9') || summary.getAttribute('aria-expanded')!=='false')
     throw new Error('Empty reasoning separated live commands or opened all their rows');
   live('completed',cmd('live9'));
   live('started',empty('late'));
   live('completed',cmd('live10'));
   live('completed',empty('late'));
-  if(liveStream.children.length!==1 || !summary.textContent.includes('Ran commands · 11'))
+  if(liveStream.children.length!==1 || !summary.textContent.includes('Ran live10'))
     throw new Error('A late empty reasoning completion stranded separate command groups');
-  checkCount(summary, '· 11');
+  checkCount(summary, '11 tool calls');
+  live('completed',{...cmd('live10'),command:'echo <test> '+ 'x'.repeat(500)+'\nsecond line'});
+  const preview=summary.querySelector('.activity-summary-copy');
+  summary.style.maxWidth='280px';
+  if(!preview.textContent.startsWith('Ran echo <test> ') || preview.children.length || preview.textContent.includes('second line') ||
+      preview.scrollWidth<=preview.clientWidth || getComputedStyle(preview).textOverflow!=='ellipsis' || summary.scrollWidth>summary.clientWidth)
+    throw new Error('Long command preview must truncate safely in a single line');
   summary.click();
   if(liveStream.querySelectorAll('.command-activity').length!==11 || liveStream.querySelector('[data-item-id="live10"] + .activity-output pre').textContent!=='live10')
     throw new Error('Joining command groups lost the paired output');
@@ -102,13 +109,15 @@ await page.evaluate(()=>{
   live('started',empty('tool-gap'));
   live('completed',empty('tool-gap'));
   live('completed',{id:'tool2',type:'dynamicToolCall',tool:'read'});
-  if(liveStream.children.length!==3 || !liveStream.lastElementChild.querySelector('.activity-summary').textContent.includes('Tool calls · 2'))
+  if(liveStream.children.length!==3 || !liveStream.lastElementChild.querySelector('.activity-summary').textContent.includes('Called read'))
     throw new Error('Tool calls should share a group after a commentary boundary');
-  checkCount(liveStream.lastElementChild.querySelector('.activity-summary'), '· 2');
+  checkCount(liveStream.lastElementChild.querySelector('.activity-summary'), '2 tool calls');
   const commands=items=>api.syncTurnSnapshot({id:'commands',status:'completed',items:items.map(cmd)});
   commands(['second','first']);
   commands(['first','second']);
   const rows=document.querySelectorAll('[data-turn-id="commands"] .activity-item');
+  if(document.querySelector('[data-turn-id="commands"] .activity-summary-copy').textContent!=='Ran second')
+    throw new Error('Preview did not follow reordered history');
   if([...rows].map(row=>row.dataset.itemId).join('|')!=='first|second'||rows[0].nextElementSibling.querySelector('pre')?.textContent!=='first')
     throw new Error('Reordered commands should keep their output');
 });
@@ -166,6 +175,10 @@ await page.evaluate(()=>{
     {id:'synced-file',type:'fileChange',status:'completed',changes:[{path:'/tmp/host-live.ts',kind:{type:'update'},diff:'@@ -1 +1 @@\n-export const live = false;\n+export const live = true;'}]},
   ]});
 });
+const pending=page.locator('[data-turn-id="synced-turn"] .activity-summary');
+if(await pending.locator('.activity-summary-copy').textContent()!=='Running command bun run build')
+  throw new Error('A pending command should take priority over a later finished file change');
+await pending.click();
 await page.click('[data-item-id="synced-command"]');
 await page.evaluate(()=>{
   const api=globalThis.__codexWebuiDebug;

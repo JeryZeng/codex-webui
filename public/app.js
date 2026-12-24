@@ -1172,7 +1172,7 @@ function createActivityGroup(stream,itemId,standalone=false){
   activity.dataset.agentActivityGroup='';
   activity.dataset.activityGroupAnchor=String(itemId||'activity');
   if(standalone)activity.dataset.standalone='true';
-  activity.innerHTML=`<button class="activity-summary open"><span class="activity-summary-icon" aria-hidden="true"></span><span class="activity-summary-copy loading-shimmer">Working</span><span class="activity-summary-count"></span>${icons.chevron}</button><div class="activity-items open"></div>`;
+  activity.innerHTML=`<button type="button" class="activity-summary open" data-i18n-ignore>${icons.chevron}<span class="activity-summary-count"></span><span class="activity-summary-failed"></span><span class="activity-summary-copy"></span></button><div class="activity-items open"></div>`;
   activity.querySelector('.activity-summary').onclick=()=>setActivityGroupOpen(activity,!activity.querySelector('.activity-summary').classList.contains('open'),true);
   stream.append(activity);
   return activity;
@@ -1237,7 +1237,6 @@ async function mountMotion(row,name){
 function activityIconName(item,data=summarizeActivity(item)){if(item.type==='reasoning')return null;if(data.tone==='error')return'triangleAlert';if(item.type==='fileChange')return'fileDiff';if(data.category==='image')return'image';if(data.category==='read')return'file';if(data.category==='search'||item.type==='webSearch')return'search';if(data.category==='list')return'list';if(data.category==='command')return'terminal';return'wrench'}
 function stopMotion(row,tone){motionRequests.delete(row);const animation=state.motion.get(row);animation?.destroy();state.motion.delete(row);const holder=row.querySelector('.activity-motion'),turnId=row.closest('[data-turn-id]')?.dataset.turnId,item=state.activityItems.get(turnId)?.get(row.dataset.itemId),data=item?summarizeActivity(item):{tone};if(!holder)return;const icon=activityIconName(item||{},data);holder.innerHTML=icon?codexIcon(icon):''}
 function activityItemId(item){return String(item.id||item.callId||item.requestId||`${item.type}-${Date.now()}`)}
-function joinActivityParts(parts){return parts.length<2?parts[0]||'Worked':`${parts.slice(0,-1).join(', ')} and ${parts.at(-1)}`}
 reducedMotion.addEventListener('change',()=>{
   for(const row of document.querySelectorAll('.activity-item.active')){
     const holder=row.querySelector('.activity-motion');if(!holder)continue;
@@ -1245,9 +1244,23 @@ reducedMotion.addEventListener('change',()=>{
   }
   for(const entry of Object.values(terminalStates))if(entry.term)entry.term.options.cursorBlink=!reducedMotion.matches;
 });
-function completedActivitySummary(items){const summaries=items.map(item=>({item,data:summarizeActivity(item)})),commands=summaries.filter(({item,data})=>item.type==='commandExecution'&&data.category==='command').length,explored=summaries.some(({data})=>['read','search','list'].includes(data.category)&&data.tone!=='error'),edits=summaries.filter(({item,data})=>item.type==='fileChange'&&data.tone!=='error').reduce((count,{item})=>count+Math.max(1,item.changes?.length||0),0),web=summaries.some(({item,data})=>item.type==='webSearch'&&data.tone!=='error'),images=summaries.some(({data})=>data.category==='image'&&data.tone!=='error'),failed=summaries.some(({data})=>data.tone==='error'),parts=[],add=(leading,following)=>parts.push(parts.length?following:leading);if(edits)add(edits===1?'Edited a file':'Edited files',edits===1?'edited a file':'edited files');if(explored)add('Read files','read files');if(commands)add(commands===1?'Ran a command':'Ran commands',commands===1?'ran a command':'ran commands');if(web)add('Searched the web','searched the web');if(images)add('Viewed images','viewed images');if(!parts.length&&failed)return'Activity failed';return joinActivityParts(parts)}
-function completedActivityPrimaryItem(items){const summaries=items.map(item=>({item,data:summarizeActivity(item)})),find=predicate=>summaries.find(predicate)?.item;return find(({item,data})=>item.type==='fileChange'&&data.tone!=='error')||find(({data})=>['read','search','list'].includes(data.category)&&data.tone!=='error')||find(({data})=>data.category==='command'&&data.tone!=='error')||find(({item,data})=>item.type==='webSearch'&&data.tone!=='error')||find(({data})=>data.category==='image'&&data.tone!=='error')||items.find(item=>summarizeActivity(item).tone==='error')||items[0]}
-function setActivitySummaryIcon(activity,item){const holder=activity.querySelector('.activity-summary-icon'),icon=item&&activityIconName(item);if(holder){holder.hidden=!icon;holder.innerHTML=icon?codexIcon(icon):''}}
+function activityPreview(item, info) {
+  let label = info.label, detail = info.detail;
+  if (info.category === 'command' && detail) {
+    if (info.tone !== 'error') label = info.active ? 'Running command' : 'Ran';
+    // Keep multiline commands inside the expanded row.
+    detail = detail.trim().split(/\r?\n/, 1)[0];
+  } else if (item.type === 'mcpToolCall' || item.type === 'dynamicToolCall') {
+    if (info.tone !== 'error') label = info.active ? 'Calling' : 'Called';
+    detail = [item.server, item.tool].filter(Boolean).join('.');
+  } else if (info.category === 'side-task') {
+    // Do not copy a delegated prompt into the collapsed summary.
+    detail = item.agentPath;
+  } else if (detail) {
+    detail = shortPath(detail);
+  }
+  return [t(label), detail?.slice(0, 300)].filter(Boolean).join(' ');
+}
 function commandRowSummary(item,data,expanded){if(data.active)return data.label;const interrupted=item.executionStatus==='interrupted'||item.status==='interrupted'||item.status==='cancelled',command=commandText(item);if(expanded)return interrupted?'Stopped command':'Ran command';return`${interrupted?'Stopped':'Ran'}${command?` ${command}`:' command'}`}
 function updateCommandRowSummary(row,item,data,expanded=row.classList.contains('expanded')){const summary=row.querySelector('.activity-name');if(summary)summary.textContent=commandRowSummary(item,data,expanded)}
 // Keep each event and its paired output in place for deltas and reordered snapshots.
@@ -1281,30 +1294,21 @@ function updateActivitySummary(activity) {
   const items = rows.map(row => allItems?.get(row.dataset.itemId));
   if (!items.length || items.some(item => !item)) return;
   const data = items.map(summarizeActivity);
-  const activeItem = items.findLast((item,i) => data[i].active);
-  const commands = items.every(item => item.type === 'commandExecution');
-  const exploring = commands && data.every(info => ['read','list','search'].includes(info.category));
+  const active = data.findLastIndex(info => info.active);
+  const latest = active < 0 ? items.length - 1 : active;
   const failed = data.filter(info => info.tone === 'error').length;
-  activity.classList.toggle('commands', commands);
-  activity.classList.toggle('single', items.length === 1);
-  activity.classList.toggle('active', !!activeItem);
-  summary.classList.toggle('loading-shimmer', !!activeItem);
-  setActivitySummaryIcon(activity, activeItem || completedActivityPrimaryItem(items));
+  const single = items.length === 1;
+  const waiting = activity.classList.contains('waiting-approval');
+  activity.classList.toggle('single', single);
+  activity.classList.toggle('active', active >= 0);
   compactReadRows(rows, data);
-  const tools = items.some(item => ['mcpToolCall','dynamicToolCall'].includes(item.type));
-  if ((commands || tools) && items.length > 1) {
-    const label = tools ? (activeItem ? 'Running tools' : 'Tool calls') :
-      exploring ? (activeItem ? 'Exploring' : 'Explored') : (activeItem ? 'Running commands' : 'Ran commands');
-    summary.textContent = t(label);
-  } else {
-    summary.textContent = activeItem ? summarizeActivity(activeItem).label : completedActivitySummary(items);
-  }
   const count = activity.querySelector('.activity-summary-count');
-  count.textContent = items.length > 1
-    ? ' · ' + items.length + (failed ? ' · ' + t('{count} failed', {count:failed}) : '')
-    : '';
-  const openByDefault = exploring || (!!activeItem && !commands && !tools);
-  setActivityGroupOpen(activity, items.length === 1 || (savedActivityGroupExpansion(activity) ?? openByDefault));
+  count.textContent = single ? '' : t('{count} tool calls', {count:items.length});
+  activity.querySelector('.activity-summary-failed').textContent =
+    failed && !single ? ' · ' + t('{count} failed', {count:failed}) : '';
+  summary.classList.toggle('loading-shimmer', active >= 0 && !waiting);
+  summary.textContent = waiting ? t('Waiting for approval') : activityPreview(items[latest], data[latest]);
+  setActivityGroupOpen(activity, single || savedActivityGroupExpansion(activity) === true);
   syncWorkedForDivider(turnId);
 }
 function addActivity(item,activity,id=activityItemId(item)){const data=summarizeActivity(item),turn=activity.closest('[data-turn-id]'),turnId=turn.dataset.turnId,items=state.activityItems.get(turnId)||new Map,box=activity.querySelector('.activity-items');items.set(id,item);state.activityItems.set(turnId,items);let row=box.querySelector(`[data-item-id="${CSS.escape(id)}"]`);if(!row){row=document.createElement('div');row.className='activity-item entering';row.dataset.itemId=id;box.append(row);const out=document.createElement('div');out.className='activity-output';box.append(out)}const imageView=item.type==='imageView',reasoning=item.type==='reasoning',command=item.type==='commandExecution'&&data.category==='command',fileChange=item.type==='fileChange',wasActive=row.dataset.activityWasActive==='true',savedExpanded=savedActivityItemExpansion(row),existingExpanded=row.dataset.expansionInitialized?row.classList.contains('expanded'):imageView,expanded=reasoning?(data.active?true:wasActive?false:(savedExpanded??existingExpanded)):(savedExpanded??existingExpanded);row.dataset.expansionInitialized='true';row.dataset.activityWasActive=String(data.active);row.className=`activity-item ${command?'command-activity ':''}${reasoning?'reasoning-activity ':''}${imageView?'image-activity ':''}${fileChange?'file-change-activity ':''}${data.active?'active':'settled'} ${data.tone}`;if(command){state.motion.get(row)?.destroy();state.motion.delete(row);row.innerHTML=`<span class="activity-command-icon">${icons.terminal}</span><div class="activity-copy"><div class="activity-name ${data.active?'loading-shimmer':''}">${escapeHtml(commandRowSummary(item,data,expanded))}</div></div><span class="activity-command-chevron">${icons.chevron}</span>`}else if(reasoning){state.motion.get(row)?.destroy();state.motion.delete(row);row.innerHTML=`<div class="activity-copy"><div class="activity-name ${data.active?'loading-shimmer':''}">${escapeHtml(data.label)}</div></div><span class="activity-reasoning-chevron">${icons.chevron}</span>`}else{const detail=shortPath(data.detail||'');row.innerHTML=`${motionIcon(data.animation)}<div class="activity-copy"><div class="activity-name ${data.active?'loading-shimmer':''}"><span class="activity-label">${escapeHtml(data.label)}</span>${detail?` <span class="activity-detail">${escapeHtml(detail)}</span>`:''}</div></div><span class="activity-result">${fileChange?icons.chevron:''}</span>`}const out=row.nextElementSibling;renderActivityOutput(out,item,data);const reasoningOutput=reasoning&&!!activityOutput(item),expandable=imageView||command||fileChange||(reasoning&&!data.active&&reasoningOutput)||(!reasoning&&!isExplorationActivity(item,data)&&!!activityOutput(item));if(reasoning&&data.active&&reasoningOutput){row.removeAttribute('role');row.removeAttribute('aria-expanded');row.tabIndex=-1;row.classList.add('expanded')}else if(expandable){row.setAttribute('role','button');row.tabIndex=0;setActivityExpanded(row,expanded)}else{row.removeAttribute('role');row.removeAttribute('aria-expanded');row.tabIndex=-1;row.classList.remove('expanded')}row.onclick=expandable?()=>{const next=!row.classList.contains('expanded');setActivityExpanded(row,next,true);if(command)updateCommandRowSummary(row,item,data,next)}:null;row.onkeydown=expandable?event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();row.click()}}:null;if(!command&&!reasoning){if(data.active)mountMotion(row,data.animation);else stopMotion(row,data.tone)}updateActivitySummary(activity);return row}
@@ -1374,7 +1378,7 @@ function onNotification(method,p){
   else if(method==='error')toast(p.error?.message||p.message||'Codex error');
 }
 function upsertReasoningDelta(p,field){const itemId=String(p.itemId),items=state.activityItems.get(p.turnId),current=items?.get(itemId),item=current?.type==='reasoning'?{...current,status:'inProgress'}:{id:itemId,type:'reasoning',status:'inProgress',summary:[],content:[]};if(field){const index=field==='summary'?(p.summaryIndex??0):(p.contentIndex??0),parts=Array.isArray(item[field])?[...item[field]]:[];while(parts.length<=index)parts.push('');parts[index]=(parts[index]||'')+(p.delta||'');item[field]=parts}upsertItem(item,p.turnId);scrollBottom()}
-function setApprovalWaiting(group,itemId,waiting){if(!group)return;const row=itemId?group.querySelector(`[data-item-id="${CSS.escape(itemId)}"]`):null,summary=group.querySelector('.activity-summary-copy');group.classList.toggle('waiting-approval',waiting);if(waiting){summary.textContent='Waiting for approval';summary.classList.remove('loading-shimmer');if(row){row.querySelector('.activity-name')?.classList.remove('loading-shimmer');state.motion.get(row)?.pause()}}else{if(row){row.querySelector('.activity-name')?.classList.add('loading-shimmer');const clip=state.motion.get(row),holder=row.querySelector('.activity-motion');if(clip)clip.play();else if(holder&&!reducedMotion.matches)mountMotion(row,holder.dataset.animation)}updateActivitySummary(group)}}
+function setApprovalWaiting(group,itemId,waiting){if(!group)return;const row=itemId?group.querySelector(`[data-item-id="${CSS.escape(itemId)}"]`):null,summary=group.querySelector('.activity-summary-copy');group.classList.toggle('waiting-approval',waiting);if(waiting){summary.textContent=t('Waiting for approval');summary.classList.remove('loading-shimmer');if(row){row.querySelector('.activity-name')?.classList.remove('loading-shimmer');state.motion.get(row)?.pause()}}else{if(row){row.querySelector('.activity-name')?.classList.add('loading-shimmer');const clip=state.motion.get(row),holder=row.querySelector('.activity-motion');if(clip)clip.play();else if(holder&&!reducedMotion.matches)mountMotion(row,holder.dataset.animation)}updateActivitySummary(group)}}
 function approvalIcon(kind){return kind==='network'?codexIcon('globe'):kind==='patch'?codexIcon('fileDiff'):kind==='permission'?codexIcon('shield'):codexIcon('terminal')}
 function approvalBody(model,p){if(model.kind==='exec'||model.kind==='network')return `<div class="approval-command"><code>${escapeHtml(p.command||model.title)}</code></div>`;if(model.kind==='patch'){const review=diffForTurn(p.turnId);return review?.hasChanges?`<button type="button" class="approval-review-link">${codexIcon('fileDiff')}<span>Review ${review.fileCount} changed file${review.fileCount===1?'':'s'}</span><span class="plus">+${review.linesAdded}</span><span class="minus">−${review.linesDeleted}</span></button>`:''}return permissionRows(p.permissions).map(row=>`<div class="permission-row"><span>${escapeHtml(row.label)}</span><code>${escapeHtml(shortPath(row.value))}</code></div>`).join('')}
 const pendingRequests=new Map();
@@ -2309,6 +2313,7 @@ $('#languageSelect').value=i18n.preference;
 $('#languageSelect').onchange=event=>i18n.setPreference(event.currentTarget.value);
 function refreshLocalizedRuntime(){
   refreshMessageTimes();
+  for(const group of document.querySelectorAll('.activity-group:not(.single)'))updateActivitySummary(group);
   $('#languageSelect').value=i18n.preference;
   if(!state.active)$('#threadTitle').textContent=t('New task');
   if(!folderBrowse.selected)$('#folderSelection').textContent=t('No folder selected');

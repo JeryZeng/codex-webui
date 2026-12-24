@@ -86,8 +86,9 @@ const result=await page.evaluate(()=>{
     readRow:(()=>{const row=singleActivity?.querySelector('[data-item-id="native-read"]'),label=row?.querySelector('.activity-label'),detail=row?.querySelector('.activity-detail'),output=row?.nextElementSibling;return row?{text:row.querySelector('.activity-name')?.textContent?.trim(),role:row.getAttribute('role'),ariaExpanded:row.getAttribute('aria-expanded'),labelAndDetailInline:label?.parentElement===detail?.parentElement,outputText:output?.textContent,outputHidden:getComputedStyle(output).display==='none'}:null})(),
     completedToolIcon:(()=>{const icon=singleActivity?.querySelector('[data-item-id="native-read"] .activity-motion'),svg=icon?.querySelector('svg'),style=icon&&getComputedStyle(icon);return icon?{paths:icon.querySelectorAll('path').length,hasCheckPath:icon.innerHTML.includes('M20 6 9 17l-5-5'),width:style.width,height:style.height,svgWidth:svg?.getBoundingClientRect().width,svgHeight:svg?.getBoundingClientRect().height}:null})(),
     activitySummary:activity?.querySelector('.activity-summary-copy')?.textContent?.trim(),
-    activitySummaryIcon:(()=>{const holder=activity?.querySelector('.activity-summary-icon'),svg=holder?.querySelector('svg'),style=holder&&getComputedStyle(holder),copy=activity?.querySelector('.activity-summary-copy');return holder?{exists:!!svg,paths:holder.querySelectorAll('path').length,width:style.width,height:style.height,beforeText:!!copy&&Boolean(holder.compareDocumentPosition(copy)&Node.DOCUMENT_POSITION_FOLLOWING)}:null})(),
-    summaryChevronAfterText:(()=>{const copy=activity?.querySelector('.activity-summary-copy'),chevron=activity?.querySelector('.activity-chevron');return !!copy&&!!chevron&&Boolean(copy.compareDocumentPosition(chevron)&Node.DOCUMENT_POSITION_FOLLOWING)})(),
+    activityCount:activity?.querySelector('.activity-summary-count')?.textContent,
+    activityFailed:activity?.querySelector('.activity-summary-failed')?.textContent.trim(),
+    summaryOrder:[...activity.querySelector('.activity-summary').children].map(el=>el.className),
     activityStatusExists:!!activity?.querySelector('.activity-status'),
     activityCollapsed:!activity?.querySelector('.activity-summary')?.classList.contains('open')&&getComputedStyle(activity?.querySelector('.activity-items')).display==='none',
     activityOutputCollapsed:getComputedStyle(activity?.querySelector('.activity-output')).display==='none',
@@ -153,9 +154,10 @@ if(result.activityGroupCount!==2||JSON.stringify(result.activityRows)!==JSON.str
 if(!result.singleActivityDirect)throw new Error('A standalone tool must render directly without a redundant summary row');
 if(result.readRow?.text!=='Read public/app.js'||result.readRow.role!==null||result.readRow.ariaExpanded!==null||!result.readRow.labelAndDetailInline||result.readRow.outputText!==''||!result.readRow.outputHidden)throw new Error(`File reads must be a native single-line, non-expandable activity: ${JSON.stringify(result.readRow)}`);
 if(result.completedToolIcon?.paths!==2||result.completedToolIcon?.hasCheckPath||result.completedToolIcon?.width!=='16px'||result.completedToolIcon?.height!=='16px'||result.completedToolIcon?.svgWidth!==16||result.completedToolIcon?.svgHeight!==16)throw new Error(`Completed file reads must use the native 16px file icon: ${JSON.stringify(result.completedToolIcon)}`);
-if(result.activitySummary!=='Edited a file and ran a command')throw new Error(`Unexpected activity summary: ${result.activitySummary}`);
-if(!result.activitySummaryIcon?.exists||result.activitySummaryIcon.paths!==4||result.activitySummaryIcon.width!=='16px'||result.activitySummaryIcon.height!=='16px'||!result.activitySummaryIcon.beforeText)throw new Error(`Grouped summaries must lead with the native 16px activity icon: ${JSON.stringify(result.activitySummaryIcon)}`);
-if(!result.summaryChevronAfterText)throw new Error('The activity disclosure chevron must follow the summary text');
+if(result.activitySummary!=='Command failed bun test'||result.activityCount!=='2 tool calls'||result.activityFailed!=='· 1 failed')
+  throw new Error('Mixed activity must show count, failures and latest tool');
+if(!result.summaryOrder[0].includes('activity-chevron')||result.summaryOrder[1]!=='activity-summary-count'||!result.summaryOrder.at(-1).includes('activity-summary-copy'))
+  throw new Error('The disclosure and count must precede the preview');
 if(result.activityStatusExists)throw new Error('Native activity summaries do not render a redundant status label');
 if(!result.activityCollapsed||!result.activityOutputCollapsed)throw new Error('Completed activity must be collapsed by default');
 if(!result.groupExpansion?.itemsVisible||!result.groupExpansion?.outputHidden)throw new Error('Expanding a group must reveal rows without expanding command output');
