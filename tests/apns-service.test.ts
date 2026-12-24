@@ -118,6 +118,7 @@ test("request alerts respect device settings, redact private questions and route
     await service.requested(request, "Project");
     await service.requested(request, "Project");
     expect(alerts.length).toBe(2);
+    expect(alerts[0].aps.category).toBe("CODEX_THREAD");
     expect(alerts[0].aps.alert.title).toBe("Project");
     expect(alerts[0].aps.alert.body).not.toContain("choose");
     expect(alerts[1].aps.alert.title).toBe("Codex Mobile");

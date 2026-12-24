@@ -16,6 +16,8 @@ try {
     status:{type:'idle'}, recencyAt:100-index, updatedAt:100-index,
   }));
   threads[3].recencyAt=threads[2].recencyAt;
+  threads[1].status={type:'notLoaded'};
+  threads[1].sidebarStatus={type:'active'};
   let releaseRead;
   const reads = [];
   await page.routeWebSocket('**/ws', socket => {
@@ -56,6 +58,13 @@ try {
   };
   await page.locator('[data-project="/older"] .sidebar-project-row').tap();
   await page.waitForTimeout(350);
+  const spinner=row('first').locator('.thread-working-spinner');
+  assert.equal(await spinner.isVisible(),true);
+  delete threads[1].sidebarStatus;
+  await page.evaluate(()=>window.__codexWebuiDebug.loadInitial());
+  await spinner.waitFor({state:'hidden'});
+  assert.deepEqual(reads,[]);
+  threads[1].status={type:'idle'};
   const before = await layout();
   const position = await row('first').boundingBox();
   await row('first').tap();

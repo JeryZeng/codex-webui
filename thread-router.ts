@@ -246,6 +246,28 @@ export class ThreadRouter {
     }
   }
 
+  // Only sample activity for the current page. A sidebar poll must never
+  // subscribe, acquire a writer lock or turn external events into push alerts.
+  private async sidebarActivity(threads: any[]) {
+    const ids = threads.filter(t => t.status?.type === "notLoaded" && !this.routes.has(t.id))
+      .map(t => t.id).slice(0, 100);
+    if (!ids.length) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const page = await Promise.race([
+        this.daemon.request("thread/list", { includedThreadIds: ids, useStateDbOnly: true, limit: ids.length }),
+        new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 500); }),
+      ]);
+      const active = new Map<string, any>();
+      for (const t of page?.data || []) if (t.status?.type === "active") active.set(t.id, t.status);
+      for (const t of threads) {
+        if (t.status?.type === "notLoaded" && !this.routes.has(t.id) && active.has(t.id))
+          t.sidebarStatus = active.get(t.id);
+      }
+    } catch { /* The shared daemon is optional. Keep the local list available. */ }
+    finally { clearTimeout(timer); }
+  }
+
   request: Rpc = async (method, params) => {
     const id = params.threadId;
     if (method === "thread/resume" && typeof id === "string" && id &&
@@ -277,6 +299,7 @@ export class ThreadRouter {
     }
     const result = method === "thread/queue/add" ? await enqueue(this.local, params) : await this.local(method, params);
     if (method === "thread/list") {
+      if (!params.archived && !params.ancestorThreadId) await this.sidebarActivity(result.data || []);
       for (const thread of result.data || []) {
         const route = this.routes.get(thread.id);
         if (route?.subscribed && route.status) {

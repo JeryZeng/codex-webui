@@ -4,7 +4,7 @@ import { recallQueued, steerQueued } from "./queued-message";
 import { createHash } from "node:crypto";
 import { statSync, createReadStream, existsSync, readFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { join, relative, resolve, extname, basename } from "node:path";
+import { join, relative, resolve, extname, basename, delimiter, isAbsolute } from "node:path";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { networkInterfaces, tmpdir } from "node:os";
@@ -70,7 +70,8 @@ if (projectless && !configuredReviewRoot) {
 const defaultCwd = resolve(process.env.CODEX_WEBUI_CWD || (projectless ? homeDir : appRoot));
 const browseRoots = defaultBrowseRoots(homeDir);
 const imageRoots = [...new Set([...browseRoots, resolve(tmpdir()), resolve("/tmp")])];
-const fileRoots = [...new Set([...browseRoots, defaultCwd, resolve(tmpdir()), resolve("/tmp")])];
+const extraFileRoots = (process.env.CODEX_WEBUI_FILE_ROOTS || "").split(delimiter).filter(isAbsolute);
+const fileRoots = [...new Set([...imageRoots, defaultCwd, ...extraFileRoots])];
 const reviewRoots = [resolve(configuredReviewRoot || defaultCwd)];
 const clients = new Set<WebSocket>();
 const sseClients = new Set<ServerResponse>();

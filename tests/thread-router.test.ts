@@ -217,3 +217,30 @@ test("chat commands run on the subscribed thread owner", async () => {
     router.close();
   }
 });
+
+test("sidebar reads external TUI activity without joining or changing the local thread", async () => {
+  const { router, state, calls, events, notifications, send } = fixture();
+  state.local = () => ({ data: [
+    { id: "t", status: { type: "notLoaded" }, updatedAt: 5 },
+    { id: "local", status: { type: "idle" } },
+  ] });
+  const active = { type: "active", activeFlags: ["waitingOnApproval"] };
+  state.handler = (method, params) => {
+    expect(method).toBe("thread/list");
+    expect(params).toEqual({ includedThreadIds: ["t"], useStateDbOnly: true, limit: 1 });
+    return { data: [{ id: "local", status: active }, { id: "t", status: active, updatedAt: 99 }] };
+  };
+  const page = await router.request("thread/list", {});
+  expect(page.data[0]).toEqual({ id: "t", status: { type: "notLoaded" }, sidebarStatus: active, updatedAt: 5 });
+  expect(page.data[1].sidebarStatus).toBeUndefined();
+  expect(router.owns("t")).toBe(false);
+  send("turn/completed", { turn: { id: "external" } });
+  expect(events).toEqual([]);
+  expect(notifications).toEqual([]);
+  state.handler = () => ({ data: [{ id: "t", status: { type: "idle" } }] });
+  expect((await router.request("thread/list", {})).data[0].sidebarStatus).toBeUndefined();
+  state.handler = () => { throw new Error("missing daemon"); };
+  expect((await router.request("thread/list", {})).data).toEqual(state.local("", {}).data);
+  expect(calls).toEqual(["thread/list", "thread/list", "thread/list"]);
+  router.close();
+});

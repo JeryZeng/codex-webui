@@ -136,6 +136,7 @@ bun run start
 | `CODEX_WEBUI_ACCESS_TOKEN` | unset | Compatibility secret for Basic/Bearer clients and browser login when no password is configured; username `codex` |
 | `CODEX_WEBUI_DAEMON` | auto | Set to `false` to disable joining the same user's local Codex daemon |
 | `CODEX_WEBUI_CWD` | repository directory | Initial Codex working directory |
+| `CODEX_WEBUI_FILE_ROOTS` | unset | Additional absolute directories for file downloads and previews, separated by the OS path delimiter. Set only for directories you want to share with WebUI users. |
 | `CODEX_WEBUI_REVIEW_ROOT` | `CODEX_WEBUI_CWD` | Exact Git root allowed for Undo/Reapply |
 | `CODEX_HOME` | `~/.codex` | Codex state directory containing `auth.json` |
 | `CODEX_AUTH_PATH` | `$CODEX_HOME/auth.json` | Optional explicit Codex authentication file path |

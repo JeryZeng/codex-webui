@@ -471,7 +471,7 @@ function updateSidebarThreadActivity(method,params){
   }
   if(!status)return;
   const index=state.threads.findIndex(item=>item.id===threadId);
-  if(index>=0)state.threads[index]={...state.threads[index],status};
+  if(index>=0)state.threads[index]={...state.threads[index],status,sidebarStatus:undefined};
   syncThreadWorkingRow(document.querySelector(`.thread-item[data-id="${CSS.escape(threadId)}"]`),status);
   threadListSignature='';
 }
@@ -596,7 +596,7 @@ function renderThreads(){
       spinner.className='turn-working-spinner thread-working-spinner';
       spinner.setAttribute('aria-hidden','true');
       row.append(spinner,name,meta,remove);
-      syncThreadWorkingRow(row,thread.status);
+      syncThreadWorkingRow(row,thread.sidebarStatus??thread.status);
       row.onclick=event=>{
         if(!event.target.closest('.thread-delete'))void openThread(thread.id);
       };
@@ -2084,7 +2084,7 @@ async function submitPrompt(event) {
     if (!error?.silentTransportSwitch) toast(t(threadInputErrorMessage(error)), 5200);
   }
 }
-function threadSummarySignature(threads){return JSON.stringify(threads.map(thread=>[thread.id,thread.updatedAt,thread.recencyAt,thread.status,thread.cwd,thread.sidebarProject]))}
+function threadSummarySignature(threads){return JSON.stringify(threads.map(thread=>[thread.id,thread.updatedAt,thread.recencyAt,thread.status,thread.sidebarStatus,thread.cwd,thread.sidebarProject]))}
 function applyThreadSummaries(threads){
   const previousKey=currentSidebarProjectKey();
   // Recency has second precision. Preserve the previous order for ties,
@@ -2338,6 +2338,25 @@ function showFilePreviewText(container,text,lineStart,lineEnd){
   pre.append(prefix,mark,suffix);
   mark.scrollIntoView({block:'center'});
 }
+function showHtmlPreview(container,mode,filename,source){
+  // Untrusted documents get an opaque origin, no WebUI credentials or
+  // network resources, and no access to the parent or its navigation.
+  const policy="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'";
+  const render=preview=>{
+    mode.textContent=t(preview?'Source':'Preview');
+    container.className=preview?'html-preview':'';
+    if(!preview){showFilePreviewText(container,source);return}
+    const frame=document.createElement('iframe');
+    frame.title=filename;
+    frame.sandbox='allow-scripts';
+    frame.referrerPolicy='no-referrer';
+    frame.srcdoc=`<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy}">`+source;
+    container.replaceChildren(frame);
+  };
+  mode.hidden=false;
+  mode.onclick=()=>render(!container.classList.contains('html-preview'));
+  render(true);
+}
 async function openFilePreview(link){
   const url=URL.canParse(link.dataset.filePreview,location.origin)?new URL(link.dataset.filePreview,location.origin):null;
   if(!url)return;
@@ -2351,6 +2370,9 @@ async function openFilePreview(link){
   filePreviewRequest=request;
   $('#filePreviewTitle').textContent=filename;
   $('#filePreviewPath').textContent=path;
+  const mode=$('#filePreviewMode');
+  mode.hidden=true;
+  mode.onclick=null;
   const download=$('#filePreviewDownload');
   download.href=url.href;
   download.download=filename;
@@ -2363,12 +2385,16 @@ async function openFilePreview(link){
   dialog.querySelector('.file-preview-stage').scrollTop=0;
   try{
     const response=await fetch(url,{signal:request.signal,cache:'no-store'});
+    if(request.signal.aborted)return;
+    if(response.status===404){status.textContent=t('File missing or outside shared folders');return}
     if(!response.ok)throw new Error('Preview unavailable');
     const {text,truncated}=await readFilePreview(response);
     if(request.signal.aborted)return;
     status.hidden=!truncated&&Boolean(text);
     status.textContent=t(truncated?'Showing the first 512 KiB. Download for the full file.':'This file is empty');
-    if(link.hasAttribute('data-file-markdown')&&!lineStart){
+    if(!truncated&&text&&!lineStart&&/\.html?$/i.test(filename)){
+      showHtmlPreview(content,mode,filename,text);
+    }else if(link.hasAttribute('data-file-markdown')&&!lineStart){
       content.className='message-text';
       content.innerHTML=renderFileMarkdown(text);
       for(const anchor of content.querySelectorAll('a[href]')){
@@ -2383,7 +2409,12 @@ async function openFilePreview(link){
   }finally{finish()}
 }
 $('#filePreview').addEventListener('click',event=>{if(event.target===event.currentTarget)event.currentTarget.close()});
-$('#filePreview').addEventListener('close',()=>{if(!$('#filePreview').open)filePreviewRequest?.abort()});
+$('#filePreview').addEventListener('close',()=>{
+  if($('#filePreview').open)return;
+  filePreviewRequest?.abort();
+  $('#filePreviewMode').onclick=null;
+  $('#filePreviewContent').replaceChildren();
+});
 function currentTerminalCwd(){const path=state.active?.cwd||localStorage.getItem('codex-webui-project')||state.config.defaultCwd||$('#projectPath').textContent||'.';return path.startsWith('~')?state.config.home+path.slice(1):path}
 function terminalIsVisible(terminalState){const host=$(`#${terminalState.hostId}`),panel=$(`#${terminalState.panelId}`);return host&&!host.hidden&&panel&&!panel.hidden}
 function fitTerminal(terminalState){const host=$(`#${terminalState.hostId}`);if(!terminalState.fit||!terminalIsVisible(terminalState)||host.clientWidth<1||host.clientHeight<1)return;try{terminalState.fit.fit()}catch{}}

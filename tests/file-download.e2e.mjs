@@ -13,6 +13,8 @@ const fixtureRoot=mkdtempSync(join(tmpdir(),'codex-webui-download-'));
 const fixture=join(fixtureRoot,"agent's result.txt");
 const body='downloaded from the Codex conversation\n';
 writeFileSync(fixture,body);
+writeFileSync(join(fixtureRoot,'preview.html'),`<!doctype html><button onclick="this.textContent='clicked'">test</button>
+  <script>try { parent.document.body.dataset.escaped='yes' } catch { document.body.dataset.isolated='yes' }</script>`);
 writeFileSync(join(fixtureRoot,'preview.md'),'# Preview heading\n\n**Bold text**\n\n<img src="https://preview.invalid/image.png">\n<script>window.previewScriptRan=true</script>');
 writeFileSync(join(fixtureRoot,'large.log'),'first line\nsecond line\nthird line\n'+'a'.repeat(512*1024));
 const server=Bun.spawn(['bun','--no-env-file','run','server.ts'],{cwd:root,env:{...process.env,HOST:'127.0.0.1',PORT:String(port)},stdout:'ignore',stderr:'ignore'});
@@ -88,8 +90,19 @@ try{
     const api=globalThis.__codexWebuiDebug;
     api.state.active={id:'download-thread',cwd:'/tmp',source:'local'};
     document.querySelector('#conversation').replaceChildren();
-    api.notify('item/completed',{turnId:'download-turn',item:{id:'download-answer',type:'agentMessage',phase:'final_answer',cwd:fixtureRoot,text:`The result is ready. :codex-file-citation{path="${fixture}" purpose="output" artifact_kind="workbook"}\n\n[Markdown](preview.md) [Log](large.log:2-3)`}});
+    api.notify('item/completed',{turnId:'download-turn',item:{id:'download-answer',type:'agentMessage',phase:'final_answer',cwd:fixtureRoot,text:`The result is ready. :codex-file-citation{path="${fixture}" purpose="output" artifact_kind="workbook"}\n\n[HTML](preview.html) [Markdown](preview.md) [Log](large.log:2-3)`}});
   },{fixture,fixtureRoot});
+  await page.getByRole('link',{name:'HTML',exact:true}).click();
+  const frame=page.frameLocator('#filePreviewContent iframe');
+  await frame.locator('button').click();
+  if(await frame.locator('button').textContent()!=='clicked'||await frame.locator('body').getAttribute('data-isolated')!=='yes'||
+     await page.locator('body').getAttribute('data-escaped'))throw new Error('HTML script not isolated');
+  await page.click('#filePreviewMode');
+  if(!(await page.locator('#filePreviewContent pre').textContent()).includes('<script>'))throw new Error('HTML source unavailable');
+  await page.click('#filePreviewMode');
+  await frame.locator('button').waitFor();
+  await page.click('#filePreview form button');
+  await page.locator('#filePreviewContent iframe').waitFor({state:'detached'});
   await page.getByRole('link',{name:'Markdown',exact:true}).click();
   await page.getByRole('heading',{name:'Preview heading'}).waitFor();
   if(await page.locator('#filePreviewContent strong').textContent()!=='Bold text')throw new Error('Markdown was not rendered');

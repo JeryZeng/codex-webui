@@ -173,7 +173,7 @@ export class APNs {
             body: labels[event] + (detail ? "\n" + detail : ""),
           };
           // Older installations opted in to status text only.
-          const payload = JSON.stringify({ aps: { alert, sound: "default" }, ...(prefs ? { event, ...route } : {}) });
+          const payload = JSON.stringify({ aps: { alert, sound: "default", category: prefs && route.threadId ? "CODEX_THREAD" : undefined }, ...(prefs ? { event, ...route } : {}) });
           const result = await this.send(device.token, payload, id);
           if (result.status === 200) continue;
           if (result.status === 410 && result.reason === "Unregistered" && this.devices.includes(device)) {
