@@ -174,10 +174,10 @@ function createBackend(win: typeof windows) {
     throw new Error("CODEX_WEBUI_REVIEW_ROOT is required when CODEX_WEBUI_PROJECTLESS=true");
   }
   const defaultCwd = win?.roots[0] || resolve(process.env.CODEX_WEBUI_CWD || (projectless ? homeDir : appRoot));
-  const browseRoots = win?.roots || defaultBrowseRoots(homeDir);
-  const imageRoots = win?.roots || [...new Set([...browseRoots, resolve(tmpdir()), resolve("/tmp")])];
+  const browseRoots = defaultBrowseRoots(homeDir);
+  const imageRoots = [...new Set([...browseRoots, resolve(tmpdir()), resolve("/tmp")])];
   const extraFileRoots = (process.env.CODEX_WEBUI_FILE_ROOTS || "").split(delimiter).filter(isAbsolute);
-  const fileRoots = win?.roots || [...new Set([...imageRoots, defaultCwd, ...extraFileRoots])];
+  const fileRoots = [...new Set([...imageRoots, defaultCwd, ...extraFileRoots])];
   const reviewRoots = [resolve(configuredReviewRoot || defaultCwd)];
   const display = (path: string) => win ? drivePath(path) : path;
   const mounted = (path?: string | null) => {
@@ -475,7 +475,7 @@ function createBackend(win: typeof windows) {
         }
         if (message.method === "host/queue/steer") return { type: "rpc/result", id, result: await steerQueued(router.request, params) };
         if (message.method === "host/skills") {
-          const cwd = resolveBrowsePath(mounted(params.cwd), [...browseRoots, defaultCwd], homeDir);
+          const cwd = resolveBrowsePath(mounted(params.cwd), win?.accessRoots() ?? [...browseRoots, defaultCwd], homeDir);
           const { data } = await request("skills/list", { cwds: [display(cwd)] });
           const skills = (data[0]?.skills ?? []).filter((skill: any) => skill.enabled)
             .map((skill: any) => ({ name: skill.name, description: skill.shortDescription || skill.description }));
@@ -724,7 +724,7 @@ function createBackend(win: typeof windows) {
     }
     if (url.pathname === "/api/workspace/context") {
       try {
-        const context = readWorkspaceContext(mounted(url.searchParams.get("cwd")), browseRoots);
+        const context = readWorkspaceContext(mounted(url.searchParams.get("cwd")), win?.accessRoots() ?? browseRoots);
         res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
         res.end(JSON.stringify({...context, cwd: display(context.cwd)}));
       } catch (error) {
@@ -737,7 +737,7 @@ function createBackend(win: typeof windows) {
       try {
         const cwd = mounted(url.searchParams.get("cwd"));
         const query = url.searchParams.get("query") || "";
-        const items = await searchWorkspaceFiles(cwd, query, { allowedRoots: browseRoots, limit: 30 });
+        const items = await searchWorkspaceFiles(cwd, query, { allowedRoots: win?.accessRoots() ?? browseRoots, limit: 30 });
         res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
         res.end(JSON.stringify({ cwd: display(cwd), query, items }));
       } catch (error) {
@@ -800,7 +800,7 @@ function createBackend(win: typeof windows) {
         const options = {
           cwd: mounted(url.searchParams.get("cwd")),
           home: homeDir,
-          allowedRoots: fileRoots,
+          allowedRoots: win?.accessRoots() ?? fileRoots,
         };
         const entry = win ? mountedFile(url.searchParams.get("path")) : url.searchParams.get("path");
         const file = url.pathname === "/api/files/preview-asset"
@@ -834,10 +834,11 @@ function createBackend(win: typeof windows) {
         return;
       }
       try {
-        const image = resolveLocalImage(win ? mountedFile(url.searchParams.get("path")) : url.searchParams.get("path"), {
+        // Unlike the download resolver, the image resolver expects a decoded path.
+        const image = resolveLocalImage(win ? decodeURIComponent(mountedFile(url.searchParams.get("path"))) : url.searchParams.get("path"), {
           cwd: mounted(url.searchParams.get("cwd")),
           home: homeDir,
-          allowedRoots: imageRoots,
+          allowedRoots: win?.accessRoots() ?? imageRoots,
         });
         res.writeHead(200, {
           "content-type": image.contentType,
@@ -896,7 +897,8 @@ function createBackend(win: typeof windows) {
     if (url.pathname === "/api/folders") {
       try {
         const workspaceRoot = url.searchParams.get("workspaceRoot");
-        const roots = workspaceRoot ? [resolveBrowsePath(mounted(workspaceRoot), [...browseRoots, defaultCwd], homeDir)] : browseRoots;
+        const allowed = win?.accessRoots() ?? browseRoots;
+        const roots = workspaceRoot ? [resolveBrowsePath(mounted(workspaceRoot), win ? allowed : [...allowed, defaultCwd], homeDir)] : allowed;
         const input = url.searchParams.get("path") || workspaceRoot || "~";
         if (win && !workspaceRoot && input === "/") {
           res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
@@ -1034,7 +1036,7 @@ function createBackend(win: typeof windows) {
     try {
       const url = new URL(req.url || "/terminal", "http://localhost");
       const requested = url.searchParams.get("cwd");
-      const cwd = win ? resolveBrowsePath(mounted(requested), browseRoots, homeDir)
+      const cwd = win ? resolveBrowsePath(mounted(requested), win.accessRoots(), homeDir)
         : resolveTerminalCwd(requested, browseRoots, defaultCwd);
       terminal = createTerminalSession({
         cwd, windowsShell: win?.shell,

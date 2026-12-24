@@ -155,6 +155,8 @@ Select **WSL** or **Windows** in the top-left menu. Each environment has its own
 
 The first Windows directory is the default workspace. Move up from it in the project picker to see the other configured roots. These directories bound file browsing and preview, not the permissions of the agent or shell. Windows terminals use Windows PowerShell by default. Set `CODEX_WEBUI_WINDOWS_SHELL` to a mounted PowerShell executable path to override it. Keep the listener private because authenticated users can operate both host environments.
 
+To browse and preview files on every Windows drive mounted under `/mnt/<letter>`, set `CODEX_WEBUI_WINDOWS_ROOTS='D:/projects;*'`. The first directory remains the default workspace. The picker discovers drives as they are mounted or removed. Anyone with WebUI access can then read files across those drives with the server's permissions.
+
 Windows must allow WSL interoperability. If the installed CLI supports `app-server proxy`, WebUI can also join the Windows user's shared daemon over stdio. To test switching against an enabled instance run `node tests/runtime-switch.e2e.mjs` with `CODEX_WEBUI_TEST_URL` set to the server URL.
 
 ## Sending to a thread open in another client

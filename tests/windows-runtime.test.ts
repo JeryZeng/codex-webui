@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { drivePath, mountedFile, mountPath, windowsDisplayPath, windowsRuntime } from "../windows-runtime";
+import { drivePath, mountedFile, mountPath, windowsDisplayPath, windowsDriveRoots, windowsRuntime } from "../windows-runtime";
 
 test("Windows drive paths round trip without exposing a WSL path to the Windows agent", () => {
   const folder = "\\\\?\\D:\\code\\项目 A";
@@ -26,4 +26,18 @@ test("Windows backend requires explicit configuration and independent roots", ()
   expect(() => windowsRuntime(env)).toThrow();
   expect(windowsRuntime({...env,CODEX_WEBUI_WINDOWS_ROOTS:"D:/code;E:/work"})?.roots)
     .toEqual(["/mnt/d/code","/mnt/e/work"]);
+  expect(windowsRuntime({...env,CODEX_WEBUI_WINDOWS_ROOTS:"D:/code"})?.accessRoots()).toEqual(["/mnt/d/code"]);
+  expect(windowsRuntime({...env,CODEX_WEBUI_WINDOWS_ROOTS:"D:/code;*"})?.roots[0]).toBe("/mnt/d/code");
+});
+
+test("discover mounted Windows drives without including unrelated WSL mounts", () => {
+  const entries = [
+    "20 1 0:2 / /mnt/d rw - 9p D:\\134 rw",
+    "21 1 0:3 / /mnt/c rw - drvfs C: rw",
+    "22 1 0:4 / /mnt/e rw - ext4 /dev/sdc rw",
+    "23 1 0:5 / /mnt/f rw - 9p other rw",
+    "24 1 0:6 / /mnt/wsl rw - tmpfs tmpfs rw",
+  ];
+  expect(windowsDriveRoots(entries.join("\n"))).toEqual(["/mnt/c", "/mnt/d"]);
+  expect(windowsDriveRoots(entries.slice(1).join("\n"))).toEqual(["/mnt/c"]);
 });
