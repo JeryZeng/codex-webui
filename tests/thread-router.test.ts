@@ -173,3 +173,18 @@ test("steering a queued WebUI message into an external turn does not claim its n
   expect(notifications).toEqual([]);
   router.close();
 });
+
+test("chat commands run on the subscribed thread owner", async () => {
+  const { router, state, calls } = fixture();
+  await router.request("thread/resume", resume);
+  const commands = ["thread/name/set", "thread/compact/start", "thread/backgroundTerminals/list"];
+  state.handler = method => commands.includes(method) ? { ok: true } : undefined;
+  try {
+    for (const method of commands) {
+      expect(await router.request(method, { threadId: "t" })).toEqual({ ok: true });
+    }
+    expect(calls.slice(-3)).toEqual(commands);
+  } finally {
+    router.close();
+  }
+});

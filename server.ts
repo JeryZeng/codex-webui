@@ -328,6 +328,22 @@ function broadcast(data: any) {
   for (const client of sseClients) if (!client.writableEnded) client.write(`data: ${text}\n\n`);
 }
 
+// Return the catalog needed by /mcp without connection URLs, tool schemas or resources.
+async function mcpStatus() {
+  const servers = [];
+  let cursor: string | null = null;
+  do {
+    const page: any = await request("mcpServerStatus/list", { cursor, limit: 100, detail: "toolsAndAuthOnly" });
+    for (const server of page.data) {
+      servers.push({ name: server.name, status: server.runtimeStatus ?? server.authStatus,
+        tools: Object.keys(server.tools ?? {}).sort() });
+    }
+    if (page.nextCursor && page.nextCursor === cursor) throw new Error("Invalid MCP page");
+    cursor = page.nextCursor;
+  } while (cursor);
+  return { servers };
+}
+
 async function dispatchBrowserMessage(message: any) {
   const id = message?.id;
   if (message?.type === "rpc") {
@@ -340,12 +356,25 @@ async function dispatchBrowserMessage(message: any) {
         return { type: "rpc/result", id, result: { input } };
       }
       if (message.method === "host/queue/steer") return { type: "rpc/result", id, result: await steerQueued(router.request, params) };
-      const result = message.method === "host/thread/live"
-        ? await readLiveThread(params.threadId)
-        : await router.request(message.method, params);
+      if (message.method === "host/skills") {
+        const cwd = resolveBrowsePath(params.cwd || defaultCwd, [...browseRoots, defaultCwd], homeDir);
+        const { data } = await request("skills/list", { cwds: [cwd] });
+        const skills = (data[0]?.skills ?? []).filter((skill: any) => skill.enabled)
+          .map((skill: any) => ({ name: skill.name, description: skill.shortDescription || skill.description }));
+        return { type: "rpc/result", id, result: { skills } };
+      }
+      if (message.method === "host/mcp/status") return { type: "rpc/result", id, result: await mcpStatus() };
+      let result;
+      if (message.method === "host/thread/live") result = await readLiveThread(params.threadId);
+      else if (message.method === "host/thread/fork") {
+        // Never forward a client-selected rollout path or configuration overrides.
+        if (typeof params.threadId !== "string" || !params.threadId) throw new Error("Invalid thread id");
+        const { thread } = await request("thread/fork", { threadId: params.threadId });
+        result = { thread };
+      } else result = await router.request(message.method, params);
       if (message.method === "thread/list" && Array.isArray(result.data)) {
         result.data = await sidebarProjects.group(result.data, resolve(codexSessionsRoot, ".."));
-      } else if ((message.method === "thread/start" || message.method === "thread/read") && result.thread) {
+      } else if (["thread/start", "thread/read", "host/thread/fork"].includes(message.method) && result.thread) {
         [result.thread] = await sidebarProjects.group([result.thread], resolve(codexSessionsRoot, ".."));
       }
       recordThreadPathsFromRpc(result);

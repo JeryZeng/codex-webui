@@ -82,10 +82,10 @@ export function getComposerAutocomplete(text, cursor = text.length) {
   const value = String(text || "");
   const end = Math.max(0, Math.min(Number.isFinite(cursor) ? cursor : value.length, value.length));
   const before = value.slice(0, end);
-  const slash = before.match(/^\s*\/([^\s/]*)$/);
+  const slash = before.match(/^(\s*)[/／]([^\s/／]*)[ \t　]*$/);
   if (slash) {
-    const start = before.indexOf("/");
-    return { type: "slash", query: slash[1], start, end };
+    const start = slash[1].length;
+    return { type: "slash", query: slash[2], start, end };
   }
   const mention = before.match(/(?:^|\s)@([^\s@]*)$/);
   if (!mention) return null;

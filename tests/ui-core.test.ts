@@ -1,3 +1,4 @@
+import { commandSuggestions, submittedCommand } from "../public/slash-commands.js";
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_TURN_PAGE_SIZE, applyComposerSuggestion, createLatestRequestGate, createTurnWindow, filterAppModels, formatMessageTime, getComposerAutocomplete, resolveComposerPlaceholder, selectModelState } from "../public/ui-core.js";
 
@@ -107,6 +108,19 @@ describe("composer autocomplete", () => {
     expect(getComposerAutocomplete("/pla", 4)).toEqual({ type: "slash", query: "pla", start: 0, end: 4 });
     expect(getComposerAutocomplete("  /model", 8)).toEqual({ type: "slash", query: "model", start: 2, end: 8 });
     expect(getComposerAutocomplete("explain /plan", 13)).toBeNull();
+  });
+
+  test("mobile slash suggestions include /new and keep chat-only actions scoped", () => {
+    expect(getComposerAutocomplete("／new ")).toEqual({type:"slash",query:"new",start:0,end:5});
+    expect(commandSuggestions("ne", true)[0].id).toBe("new");
+    expect(commandSuggestions("", false).map(i=>i.id)).not.toContain("fork");
+    const ids=commandSuggestions("", true).map(i=>i.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    for(const id of ids) expect(submittedCommand("/"+id)?.id).toBe(id);
+    expect(submittedCommand(" ／NEW ")?.id).toBe("new");
+    for (const value of ["/ne", "see /new", "/new/file", "/new message", "/new\ntext", "@new"]) {
+      expect(submittedCommand(value)).toBeNull();
+    }
   });
 
   test("recognizes an at mention at the cursor and replaces only that token", () => {

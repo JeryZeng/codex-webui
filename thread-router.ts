@@ -16,7 +16,7 @@ type Route = {
 
 const readMethods = new Set(["thread/read", "thread/turns/list", "thread/queue/list"]);
 const routedMethods = new Set([
-  ...readMethods, "thread/queue/add",
+  ...readMethods, "thread/queue/add", "thread/backgroundTerminals/list", "thread/name/set", "thread/compact/start",
   "thread/queue/delete", "thread/queue/start", "turn/start", "turn/interrupt", "turn/steer",
 ]);
 

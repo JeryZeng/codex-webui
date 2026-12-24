@@ -305,6 +305,17 @@ __STYLES__
     </main>
   </div>
 </dialog>
+<dialog class="permission-confirm-dialog" id="commandDialog" aria-labelledby="commandTitle">
+  <form method="dialog" class="permission-confirm-card">
+    <strong id="commandTitle"></strong>
+    <pre id="commandOutput" data-i18n-ignore></pre>
+    <input id="commandName" aria-labelledby="commandTitle" maxlength="200" autocomplete="off" hidden>
+    <div class="permission-confirm-actions">
+      <button type="button" id="commandClose">Close</button>
+      <button value="save" id="commandSave" hidden>Save</button>
+    </div>
+  </form>
+</dialog>
 <dialog class="permission-confirm-dialog" id="deleteThreadDialog" aria-labelledby="deleteThreadTitle" aria-describedby="deleteThreadMessage">
   <form method="dialog" class="permission-confirm-card">
     <div class="permission-confirm-head">
