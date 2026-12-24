@@ -22,7 +22,10 @@ try {
   await page.evaluate(() => {
     const api = window.__codexWebuiDebug;
     api.state.active = { id: 'test', turns: [] };
-    api.syncTurnSnapshot({ id: 'turn', status: 'inProgress', itemsView: 'full', items: [] });
+    api.notify('turn/started', { turn: { id: 'turn', startedAtMs: Date.now() - 452000 } });
+    api.notify('item/started', { turnId: 'turn', item: {
+      id: 'cmd', type: 'commandExecution', command: 'bun test ' + 'path/to/a/very-long-test.ts '.repeat(10),
+    } });
     document.querySelector('#threadTitle').textContent = '窄屏下的长标题 / A long conversation title';
     document.querySelector('#threadPath').textContent = '~/projects/codex-webui/very-long-directory-name';
   });
@@ -33,14 +36,23 @@ try {
     const metrics = await page.evaluate(() => {
       const rect = selector => document.querySelector(selector).getBoundingClientRect();
       const button = rect('#sendButton'), square = rect('#sendButton rect');
+      const working = document.querySelector('.turn-working');
+      const spinner = working.querySelector('.turn-working-spinner');
+      const preview = working.querySelector('.working-title');
       const heading = rect('.thread-heading'), title = rect('#threadTitle'), path = rect('#threadPath');
       const brand = document.querySelector('#productModeButton strong');
+      const badge = document.querySelector('#productModeButton small');
       const hint = document.querySelector('#threadReadHint');
       hint.hidden = false;
       const hintFits = hint.getBoundingClientRect().right <= heading.right;
       hint.hidden = true;
       return {
+        spinner: [spinner.offsetWidth, spinner.offsetHeight],
+        previewClipped: preview.scrollWidth > preview.clientWidth,
+        clockFits: rect('.turn-working time').right <= rect('.turn-working').right + 1,
+        bottomGap: innerHeight - rect('#composer').bottom,
         hintFits, brandOverflow: brand.scrollWidth - brand.clientWidth,
+        brandVisible: brand.clientWidth > 0 || (badge?.clientWidth > 0 && badge.scrollWidth === badge.clientWidth),
         dx: square.x + square.width / 2 - button.x - button.width / 2,
         dy: square.y + square.height / 2 - button.y - button.height / 2,
         titleWidth: title.width, pathWidth: path.width, pathHeight: path.height,
@@ -49,13 +61,24 @@ try {
           heading.right <= rect('.top-actions').left && rect('.top-actions').right <= innerWidth,
       };
     });
+    if (width === 382) assert.ok(metrics.previewClipped, 'Long command should be truncated');
+    assert.ok(metrics.clockFits);
+    assert.deepEqual(metrics.spinner, [14, 14], `Working spinner at ${width}px`);
+    assert.equal(metrics.bottomGap, 4, `Composer gap at ${width}px`);
     assert.equal(metrics.brandOverflow, 0, `Codex truncated at ${width}px`);
+    assert.ok(metrics.brandVisible, `Missing product or environment at ${width}px`);
     assert.ok(metrics.fits && metrics.hintFits && metrics.titleWidth > 0 && metrics.pathHeight < 24);
     assert.ok(Math.abs(metrics.dx) < 0.1 && Math.abs(metrics.dy) < 0.1);
     if (width <= 600) assert.equal(metrics.pathWidth, 0);
     else assert.ok(metrics.pathWidth > 0);
   }
-  console.log(`PASS: ${engine.name()} mobile header and stop button layout`);
+  // Simulate the native keyboard guide shrinking and restoring the WebView.
+  await page.focus('#prompt');
+  for (const height of [290, 678]) {
+    await page.setViewportSize({ width: 382, height });
+    await page.waitForFunction(h => innerHeight === h && document.querySelector('#composer').getBoundingClientRect().bottom === h - 4, height);
+  }
+  console.log(`PASS: ${engine.name()} mobile header, working indicator and composer layout`);
 } finally {
   await browser.close();
 }

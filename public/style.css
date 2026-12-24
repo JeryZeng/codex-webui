@@ -59,7 +59,7 @@ body.side-panel-open{--changes-w:340px}body.review-split-open.side-panel-open{--
 .turn-working time::before{content:"("}
 .turn-working time::after{content:")"}
 .native-turn-timeline:has(.turn-event-stream > *,.turn-final-slot > *)>.turn-working{margin-top:8px}
-.turn-working-spinner{width:14px;height:14px;border:2px solid var(--app-border);border-top-color:currentColor;border-radius:50%;animation:turn-working-spin .8s linear infinite}
+.turn-working-spinner{flex:none;width:14px;height:14px;border:2px solid var(--app-border);border-top-color:currentColor;border-radius:50%;animation:turn-working-spin .8s linear infinite}
 @keyframes turn-working-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.turn-working-spinner{animation:none}}
 .turn-event-stream{display:flex;min-width:0;flex-direction:column;gap:var(--conversation-item-gap)}
@@ -429,6 +429,8 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 
 /* Codex Desktop 26.707 composer: the top tray only exists when context is attached. */
 .composer-dock{padding-top:8px;padding-bottom:8px}
+/* The app already constrains its WebView to the safe area and keyboard. */
+.mobile-adaptive .composer-dock{padding-bottom:4px}
 .composer-context-tray{display:flex;min-height:0;flex-wrap:wrap;align-items:center;gap:6px;padding:9px 11px 0}
 .composer-context-tray[hidden]{display:none}
 .composer-context-chip{height:28px;max-width:260px;display:inline-flex;align-items:center;gap:6px;padding:0 8px;border:1px solid var(--app-border-default);border-radius:8px;background:var(--app-fog);color:var(--app-text-secondary);font-size:12px}
@@ -1076,4 +1078,5 @@ html.mobile-device.mobile-wide{--sidebar-w:clamp(210px,29vw,260px)}
 #runtimeMenu button:is(:hover,:focus-visible){background:var(--app-hover)}
 #runtimeMenu [aria-pressed=true]::after{content:"✓";margin-left:auto;color:var(--app-link);font-weight:bold}
 .sidebar-product small{color:var(--app-link);font-size:11px;font-weight:600}
-@media(max-width:420px){.sidebar-product:has(small) strong{display:none}.sidebar-product small{font-size:14px}}
+.mobile-device:not(.mobile-wide) .sidebar-product:has(small) strong{display:none}
+.mobile-device:not(.mobile-wide) .sidebar-product small{font-size:14px}
