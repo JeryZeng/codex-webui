@@ -730,13 +730,18 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 .thread-list{min-height:0;overflow:visible;padding:0;scrollbar-color:var(--app-border-default) transparent}
 .sidebar-project-group{display:flex;flex-direction:column;gap:1px}
 .sidebar-project-group+.sidebar-project-group{margin-top:1px}
+.sidebar-project-header{position:relative;--project-action:28px;--project-toggle:28px}
+.sidebar-project-header:has(.sidebar-project-new) .sidebar-project-chevron{margin-left:var(--project-action)}
+.sidebar-project-new{position:absolute;right:var(--project-toggle);top:50%;transform:translateY(-50%);display:grid;place-items:center;width:var(--project-action);height:var(--project-action);padding:0;border-radius:8px;color:var(--app-text-secondary);touch-action:manipulation}
+.sidebar-project-new .icon-slot,.sidebar-project-new svg{width:16px;height:16px}
+.sidebar-project-new:hover,.sidebar-project-new:focus-visible,.sidebar-project-new:active{background:var(--app-hover);color:var(--app-text)}
 .sidebar-project-row{width:100%;height:30px;display:flex;align-items:center;gap:8px;padding:0 8px;border-radius:10px;color:var(--app-text);font-size:14px;text-align:left}
 .sidebar-project-row:hover{background:var(--app-hover)}
 .sidebar-project-row>.icon-slot:first-child,.sidebar-project-row>.icon-slot:first-child svg{width:16px;height:16px;min-width:16px;color:var(--app-text-secondary)}
 .sidebar-project-row>span:nth-child(2){min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sidebar-project-chevron{width:12px!important;height:12px!important;min-width:12px!important;opacity:0;transition:transform .16s,opacity .12s}
 .sidebar-project-chevron svg{width:11px!important;height:11px!important}
-.sidebar-project-row:hover .sidebar-project-chevron,.sidebar-project-row:focus-visible .sidebar-project-chevron,.sidebar-project-row[aria-expanded=false] .sidebar-project-chevron{opacity:.65}
+.sidebar-project-header:hover .sidebar-project-chevron,.sidebar-project-header:focus-within .sidebar-project-chevron,.sidebar-project-row[aria-expanded=false] .sidebar-project-chevron{opacity:.65}
 .sidebar-project-row[aria-expanded=true] .sidebar-project-chevron{transform:rotate(90deg)}
 .sidebar-project-threads{max-height:0;overflow:hidden;opacity:0;transition:max-height .3s cubic-bezier(0,0,.2,1),opacity .15s cubic-bezier(0,0,.2,1)}
 .sidebar-project-threads.expanded{max-height:calc(var(--sidebar-thread-count,1)*30px);opacity:1}
@@ -755,6 +760,8 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 .mobile-device #deleteThreadDialog button{min-height:42px}
 .mobile-device #deleteThreadDialog button.danger{background:#bd3035;color:#fff}
 .mobile-device .thread-item,.mobile-device .sidebar-project-row{height:42px;touch-action:manipulation}
+.mobile-device .sidebar-project-header{--project-action:40px;--project-toggle:36px}
+.mobile-device .sidebar-project-new .icon-slot,.mobile-device .sidebar-project-new svg{width:18px;height:18px}
 .mobile-device .sidebar-project-threads.expanded{max-height:calc(var(--sidebar-thread-count,1)*42px)}
 .mobile-device .sidebar-project-row .sidebar-project-chevron{opacity:.65}
 .thread-delete:hover,.thread-delete:focus-visible{background:var(--app-hover);color:var(--danger)}

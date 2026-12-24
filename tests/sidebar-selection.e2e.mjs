@@ -19,13 +19,17 @@ try {
   threads[1].status={type:'notLoaded'};
   threads[1].sidebarStatus={type:'active'};
   let releaseRead;
-  const reads = [];
+  const reads = [], starts = [];
   await page.routeWebSocket('**/ws', socket => {
     socket.onMessage(raw => {
       const {method,params,id} = JSON.parse(raw);
       const reply = result => socket.send(JSON.stringify({type:'rpc/result',id,result}));
       const thread = threads.find(t => t.id === params.threadId);
       if (method === 'thread/list') return reply({data:threads});
+      if (method === 'thread/start') {
+        starts.push(params.cwd);
+        return reply({thread:{id:'created',cwd:params.cwd,status:{type:'idle'}}});
+      }
       if (method === 'thread/read') {
         reads.push(thread.id);
         if (thread.id === 'second') {
@@ -93,6 +97,40 @@ try {
   assert.equal(after[0].project,'/older');
   assert.deepEqual(after[0].rows,['third','first','second']);
   await selected('third');
+  // A project can contain chats in other worktrees. Start from the registered
+  // root even when the folder is collapsed and a different chat is selected.
+  threads.push({id:'tree',name:'Worktree',cwd:'/worktrees/example',status:{type:'idle'},
+    sidebarProject:{id:'example',name:'Example project with a very long name',root:'/example'}});
+  await page.evaluate(()=>window.__codexWebuiDebug.loadInitial());
+  await page.setViewportSize({width:375,height:740});
+  const toggle=page.locator('#toggleSidebar');
+  await toggle.tap();
+  const project=page.locator('[data-project="project:example"]');
+  const create=project.locator('.sidebar-project-new');
+  const chevron=project.locator('.sidebar-project-chevron');
+  await create.waitFor();
+  await page.waitForTimeout(350);
+  const plus=await create.boundingBox(), arrow=await chevron.boundingBox();
+  assert.ok(plus.width>=40 && plus.x+plus.width<arrow.x);
+  await chevron.tap();
+  assert.equal(await project.locator('.sidebar-project-row').getAttribute('aria-expanded'),'true');
+  await chevron.tap();
+  await create.tap();
+  assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+  assert.equal(await project.locator('.sidebar-project-row').getAttribute('aria-expanded'),'false');
+  assert.equal(await page.locator('#projectPath').textContent(),'/example');
+  assert.equal(await page.locator('.thread-item.active').count(),0);
+  assert.deepEqual(starts,[]);
+  await page.locator('#prompt').fill('New chat in project');
+  await page.locator('#composer').evaluate(form=>form.requestSubmit());
+  await page.waitForFunction(()=>window.__codexWebuiDebug.state.active?.id==='created');
+  assert.deepEqual(starts,['/example']);
+  assert.equal(await project.locator('.thread-item.active').getAttribute('data-id'),'created');
+  assert.equal(await project.locator('.sidebar-project-row').getAttribute('aria-expanded'),'true');
+  await toggle.tap();
+  await page.locator('[data-project="/recent"] .sidebar-project-new').tap();
+  assert.equal(await page.locator('#projectPath').textContent(),'/recent');
+  assert.deepEqual(starts,['/example']);
   console.log('PASS: stable sidebar selection, late reads, resumed threads and new activity',engine.name());
 } finally {
   await browser.close();

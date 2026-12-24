@@ -394,7 +394,7 @@ function withSidebarProject(thread){
   if(thread.sidebarProject)return thread;
   const match=state.threads.find(item=>item.sidebarProject&&(thread.projectId
     ? item.sidebarProject.id===thread.projectId
-    : thread.cwd&&!item.projectId&&item.cwd===thread.cwd));
+    : thread.cwd&&(item.sidebarProject.root===thread.cwd||(!item.projectId&&item.cwd===thread.cwd))));
   return match?{...thread,sidebarProject:match.sidebarProject}:thread;
 }
 function addStartedThread(thread){
@@ -419,7 +419,8 @@ function currentSidebarProjectKey(){
   if(state.active)return sidebarProjectKey(state.active);
   if(state.projectless)return '__tasks__';
   const cwd=String(state.workspaceContext?.cwd||$('#projectPath').textContent||'').replace(/^~/,state.config.home).replace(/\/+$/,'');
-  const current=state.threads.find(thread=>thread.cwd===cwd&&thread.sidebarProject);
+  const current=state.threads.find(thread=>thread.sidebarProject?.root===cwd)
+    ||state.threads.find(thread=>thread.cwd===cwd&&thread.sidebarProject);
   return current?sidebarProjectKey(current):cwd;
 }
 function saveSidebarProjectExpansion(){preferences.setItem(SIDEBAR_PROJECT_EXPANSION_KEY,JSON.stringify(sidebarProjectExpansion))}
@@ -537,13 +538,16 @@ function renderThreads(){
   const list=$('#threadList'),q=$('#threadSearch').value.trim().toLowerCase(),groups=new Map;
   const focused=list.contains(document.activeElement)?document.activeElement:null;
   const rowId=focused?.closest('.thread-item')?.dataset.id,wasDelete=focused?.classList.contains('thread-delete');
-  const groupKey=focused?.closest('.sidebar-project-row')?.parentElement?.dataset.project;
+  const groupKey=focused?.closest('.sidebar-project-group')?.dataset.project;
+  const wasNew=focused?.classList.contains('sidebar-project-new');
   const currentKey=currentSidebarProjectKey();
   if(currentKey)openedProjects.add(currentKey);
   list.innerHTML='';
   for(const thread of state.threads){
     const key=sidebarProjectKey(thread);
     const group=groups.get(key)||{key,name:thread.sidebarProject?.name,threads:[],recency:0};
+    group.root ||= thread.sidebarProject?.root;
+    group.cwd ||= thread.cwd;
     group.recency=Math.max(group.recency,threadRecency(thread));
     groups.set(key,group);
     if(q&&!titleOf(thread).toLowerCase().includes(q)&&!thread.cwd?.toLowerCase().includes(q)&&!thread.sidebarProject?.name?.toLowerCase().includes(q))continue;
@@ -557,15 +561,32 @@ function renderThreads(){
     const section=document.createElement('section');
     section.className='sidebar-project-group';
     section.dataset.project=group.key;
+    const header=document.createElement('div');
+    header.className='sidebar-project-header';
     const heading=document.createElement('button');
     heading.type='button';
     heading.className='sidebar-project-row';
     heading.title=group.name||(group.key==='__tasks__'?t('Tasks'):shortPath(group.key));
     heading.innerHTML=`${codexIcon(group.key==='__tasks__'?'messageSquare':'folderOpen')}<span>${escapeHtml(group.name||sidebarProjectName(group.key))}</span>${codexIcon('chevronRight','sidebar-project-chevron')}`;
+    header.append(heading);
+    const cwd=group.root||group.cwd;
+    if(group.key!=='__tasks__'&&cwd){
+      const create=document.createElement('button');
+      create.type='button';
+      create.className='sidebar-project-new';
+      create.title=t('New chat in {project}',{project:group.name||shortPath(cwd)});
+      create.setAttribute('aria-label',create.title);
+      create.innerHTML=codexIcon('plus');
+      create.onclick=()=>{
+        setWorkspace(cwd);
+        startNewTask();
+      };
+      header.append(create);
+    }
     const threads=document.createElement('div');
     threads.className='sidebar-project-threads';
     threads.style.setProperty('--sidebar-thread-count',String(group.threads.length));
-    section.append(heading,threads);
+    section.append(header,threads);
     setProjectExpanded(section,expanded);
     heading.onclick=()=>{
       const next=heading.getAttribute('aria-expanded')!=='true';
@@ -616,7 +637,7 @@ function renderThreads(){
   if(!list.children.length)list.innerHTML='<div class="list-state">No matching tasks</div>';
   // List refresh and the navigation paint replace rows. Keep keyboard focus on its logical target.
   const restore=rowId?list.querySelector(`.thread-item[data-id="${CSS.escape(rowId)}"]${wasDelete?' .thread-delete':''}`):
-    groupKey?list.querySelector(`[data-project="${CSS.escape(groupKey)}"] > .sidebar-project-row`):null;
+    groupKey?list.querySelector(`[data-project="${CSS.escape(groupKey)}"] ${wasNew?'.sidebar-project-new':'.sidebar-project-row'}`):null;
   restore?.focus({preventScroll:true});
 }
 const pendingThreadSubscriptions = new Set();
@@ -2120,6 +2141,7 @@ async function submitPrompt(event) {
       renderContextUsage();
       renderHeader();
       renderThreads();
+      syncSidebarSelection(true);
       $('#conversation').innerHTML = '';
     } else if (state.active.canAcceptDirectInput !== true) {
       await resumeActiveThread();

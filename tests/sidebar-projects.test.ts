@@ -19,6 +19,7 @@ test('groups a linked worktree with its project without changing the execution d
     const threads = [main, tree].map((cwd, id) => ({cwd, id}));
     const grouped = await service.group(threads, home);
     expect(grouped.map(t => t.sidebarProject.name)).toEqual(['Store', 'Store']);
+    expect(grouped.map(t => t.sidebarProject.root)).toEqual([main, main]);
     expect(grouped.map(t => t.cwd)).toEqual([main, tree]);
     expect(threads[1]).not.toHaveProperty('sidebarProject');
   } finally {
@@ -54,6 +55,7 @@ test('respects explicit assignments, registered worktrees, and projectless chats
     {cwd: '/other/shop'}
   ], '/home');
   expect(result.map(t => t.sidebarProject?.id)).toEqual(['Store', 'Mobile', 'Store', undefined, undefined]);
+  expect(result.map(t => t.sidebarProject?.root)).toEqual(['/shop', tree, '/shop', undefined, undefined]);
 });
 
 test('matches repository-relative project roots and caches metadata across list polls', async () => {

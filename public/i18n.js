@@ -34,6 +34,7 @@ Object.assign(ZH_CN, {
   "Codex WebUI password setup": "Codex WebUI 密码设置",
   "New task": "新任务",
   "New chat": "新对话",
+  "New chat in {project}": "在 {project} 中新建对话",
   "Fast mode": "快速模式",
   "Toggle faster responses with increased usage": "切换 Fast 快速模式，开启会增加额度消耗",
   "Fast unavailable for this model": "当前模型不支持 Fast",

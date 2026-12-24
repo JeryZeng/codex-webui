@@ -497,7 +497,10 @@ function createBackend(win: typeof windows) {
         }
         if (win) {
           const threads = message.method === "thread/list" ? result.data : [result?.thread];
-          for (const thread of threads || []) if (thread?.cwd) thread.cwd = windowsDisplayPath(thread.cwd);
+          for (const thread of threads || []) {
+            if (thread?.cwd) thread.cwd = windowsDisplayPath(thread.cwd);
+            if (thread?.sidebarProject?.root) thread.sidebarProject.root = windowsDisplayPath(thread.sidebarProject.root);
+          }
         }
         recordThreadPathsFromRpc(result);
         recordReviewDiffsFromRpc(message.method, params, result);

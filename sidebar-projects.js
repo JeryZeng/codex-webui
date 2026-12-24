@@ -113,7 +113,7 @@ export function createSidebarProjects(request, readRepo = repository) {
       }
     }
     return rows.map(({thread, project}) => project
-      ? {...thread, sidebarProject: {id: project.id, name: project.name}}
+      ? {...thread, sidebarProject: {id: project.id, name: project.name, root: project.roots[0]?.path}}
       : thread);
   }
 
