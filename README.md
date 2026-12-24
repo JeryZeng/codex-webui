@@ -142,6 +142,21 @@ bun run start
 | `CODEX_AUTH_PATH` | `$CODEX_HOME/auth.json` | Optional explicit Codex authentication file path |
 | `PLAYWRIGHT_EXECUTABLE_PATH` | auto-detected | Optional Chrome/Edge path for browser tests |
 
+## Using native Windows Codex alongside WSL
+
+Enable the second runtime on a WSL2 host by setting these variables before starting the server. Use the installed Windows CLI executable and existing Windows project directories.
+
+```bash
+export CODEX_WEBUI_WINDOWS_EXE=/mnt/c/tools/codex.exe
+export CODEX_WEBUI_WINDOWS_ROOTS='D:/projects;E:/workspace'
+```
+
+Select **WSL** or **Windows** in the top-left menu. Each environment has its own Codex process, chat history, approvals, drafts and last open thread. Switching reloads the WebUI and closes interactive terminal sessions. Codex turns continue in the background. The server keeps the same listener, authentication and mobile registration for both environments.
+
+The first Windows directory is the default workspace. Move up from it in the project picker to see the other configured roots. These directories bound file browsing and preview, not the permissions of the agent or shell. Windows terminals use Windows PowerShell by default. Set `CODEX_WEBUI_WINDOWS_SHELL` to a mounted PowerShell executable path to override it. Keep the listener private because authenticated users can operate both host environments.
+
+Windows must allow WSL interoperability. If the installed CLI supports `app-server proxy`, WebUI can also join the Windows user's shared daemon over stdio. To test switching against an enabled instance run `node tests/runtime-switch.e2e.mjs` with `CODEX_WEBUI_TEST_URL` set to the server URL.
+
 ## Sending to a thread open in another client
 
 WebUI tries its own Codex process first. On a writer conflict, it checks the local daemon over the Unix socket under the same `CODEX_HOME`. If the daemon already has that thread loaded, WebUI joins it and sends directly when idle or queues the message when busy. A standalone CLI still needs to release its own lock. WebUI never deletes locks or terminates the other process.

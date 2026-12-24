@@ -1,19 +1,38 @@
 import { realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
+import { spawn } from "node:child_process";
+import { Duplex } from "node:stream";
+import { mountPath, type windowsRuntime } from "./windows-runtime";
 import type { WebSocket } from "ws";
 
 type Pending = { resolve(value: any): void; reject(error: Error): void };
 
 // Bun's built-in ws shim doesn't implement ws+unix. Load the installed Node
 // implementation only when connecting to the local Codex control socket.
-function openSocket(home: string) {
+type Windows = ReturnType<typeof windowsRuntime>;
+function openSocket(home: string, win: Windows) {
+  const load = createRequire(import.meta.url);
+  const NodeWS: typeof WebSocket = load(join(dirname(load.resolve("ws/package.json")), "lib/websocket.js"));
+  if (win) {
+    // Codex's proxy bridges the Windows control socket to stdio. Run the
+    // WebSocket handshake over these pipes, without opening a TCP listener.
+    const proxy = spawn(win.executable, ["app-server", "proxy"], {
+      cwd: win.roots[0], stdio: ["pipe", "pipe", "ignore"],
+    });
+    const stream = Duplex.from({ readable: proxy.stdout, writable: proxy.stdin });
+    const pipe = Object.assign(stream, { setTimeout: () => stream, setNoDelay: () => stream });
+    proxy.on("error", error => pipe.destroy(error));
+    const socket = new NodeWS("ws://localhost/", {
+      handshakeTimeout: 3000, createConnection: () => pipe,
+    });
+    socket.once("close", () => { pipe.destroy(); proxy.kill(); });
+    return socket;
+  }
   const path = realpathSync(join(home, "app-server-control", "app-server-control.sock"));
   const stat = statSync(path);
   if (!stat.isSocket() || stat.uid !== process.getuid?.() || path.includes(":"))
     throw new Error("Invalid Codex control socket");
-  const load = createRequire(import.meta.url);
-  const NodeWS: typeof WebSocket = load(join(dirname(load.resolve("ws/package.json")), "lib/websocket.js"));
   return new NodeWS("ws+unix://" + path + ":/", { handshakeTimeout: 3000 });
 }
 
@@ -26,11 +45,11 @@ export class DaemonClient {
   onMessage = (_message: any) => {};
   onDisconnect = () => {};
 
-  constructor(private home: () => string) {}
+  constructor(private home: () => string, private win: Windows = null) {}
 
   private async connect() {
     const home = this.home();
-    const socket = this.socket = openSocket(home);
+    const socket = this.socket = openSocket(home, this.win);
     let ready = false;
     socket.on("error", () => socket.terminate());
     socket.on("close", () => {
@@ -63,7 +82,7 @@ export class DaemonClient {
         clientInfo: { name: "codex-webui", title: "Codex WebUI", version: "0.2.0" },
         capabilities: { experimentalApi: true },
       }, 4000);
-      if (realpathSync(info.codexHome) !== realpathSync(home)) throw new Error("Unexpected Codex home");
+      if (realpathSync(this.win ? mountPath(info.codexHome) : info.codexHome) !== realpathSync(home)) throw new Error("Unexpected Codex home");
       this.send({ method: "initialized", params: {} });
       ready = true;
     } catch (error) {

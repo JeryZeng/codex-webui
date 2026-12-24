@@ -1,3 +1,4 @@
+import { windowsRuntime, mountPath, drivePath, mountedFile, windowsDisplayPath } from "./windows-runtime";
 import { DaemonClient } from "./daemon-client";
 import { ThreadRouter } from "./thread-router";
 import { recallQueued, steerQueued } from "./queued-message";
@@ -41,6 +42,7 @@ import {
   createAccountIdentityLoader,
   fetchProfileAvatar,
   isLocalAccountRequest,
+  buildAccountIdentity,
   resolveAccountIdentity,
   toPublicAccountIdentity,
 } from "./profile-service.js";
@@ -56,354 +58,12 @@ let passwordSetupInProgress = false;
 const localhostOnly = host === "127.0.0.1" || host === "::1" || host === "localhost";
 const appRoot = existsSync(resolve(import.meta.dir, "public")) ? import.meta.dir : resolve(import.meta.dir, "..");
 const publicDir = resolve(appRoot, "public");
-const homeDir = process.env.HOME || process.cwd();
-const projectless = process.env.CODEX_WEBUI_PROJECTLESS === "true";
-const configuredReviewRoot = process.env.CODEX_WEBUI_REVIEW_ROOT || null;
 const ntfyTopic = process.env.CODEX_WEBUI_NTFY_TOPIC || null;
 const apns = loadAPNs(process.env);
 // Do not pass inline provider credentials to the app server or terminal.
 delete process.env.CODEX_WEBUI_APNS_PRIVATE_KEY;
 const ntfyUrl = (process.env.CODEX_WEBUI_NTFY_URL || "https://ntfy.sh").replace(/\/+$/, "");
-if (projectless && !configuredReviewRoot) {
-  throw new Error("CODEX_WEBUI_REVIEW_ROOT is required when CODEX_WEBUI_PROJECTLESS=true");
-}
-const defaultCwd = resolve(process.env.CODEX_WEBUI_CWD || (projectless ? homeDir : appRoot));
-const browseRoots = defaultBrowseRoots(homeDir);
-const imageRoots = [...new Set([...browseRoots, resolve(tmpdir()), resolve("/tmp")])];
-const extraFileRoots = (process.env.CODEX_WEBUI_FILE_ROOTS || "").split(delimiter).filter(isAbsolute);
-const fileRoots = [...new Set([...imageRoots, defaultCwd, ...extraFileRoots])];
-const reviewRoots = [resolve(configuredReviewRoot || defaultCwd)];
-const clients = new Set<WebSocket>();
-const sseClients = new Set<ServerResponse>();
-const terminalSessions = new Map<WebSocket, ReturnType<typeof createTerminalSession>>();
-const pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
-const reviewDiffs = new ReviewDiffStore();
-const sidebarProjects = createSidebarProjects(request);
-const liveSessions = new LiveSessionStore();
-const requests = new PendingRequests();
-const threadNames = new Map<string, string>();
-const turnSummaries = new Map<string, string>();
-function rememberPreview(cache: Map<string, string>, id: string, value: unknown) {
-  if (!apns || !id || typeof value !== "string") return;
-  cache.delete(id);
-  if (value) cache.set(id, value.slice(0, 420));
-  if (cache.size > 512) cache.delete(cache.keys().next().value!);
-}
-const threadPaths = new Map<string, string>();
-let codexSessionsRoot = resolve(homeDir, ".codex", "sessions");
-const daemon = new DaemonClient(() => resolve(codexSessionsRoot, ".."));
-const daemonRequests = new DaemonRequests();
-const requestSnapshot = () => [...requests.snapshot(), ...daemonRequests.snapshot()];
-const router = new ThreadRouter(request, daemon, (message, notify) => {
-  if (message.id !== undefined) message.id = daemonRequests.browserId(message.id);
-  if (message.method === "serverRequest/resolved") message.params.requestId = daemonRequests.browserId(message.params.requestId);
-  handleCodex(message, daemonRequests, notify);
-}, () => {
-  for (const { id, params } of daemonRequests.disconnect()) {
-    broadcast({ type: "codex/notification", payload: { method: "serverRequest/resolved",
-      params: { threadId: params.threadId, requestId: id } } });
-  }
-});
-let seq = 1;
-let codex: ChildProcessWithoutNullStreams | null = null;
-let stdoutBuffer = "";
-let connected = false;
-let shuttingDown = false;
-let restartTimer: ReturnType<typeof setTimeout> | null = null;
-let httpClosed = false;
-const accountLoader = createAccountIdentityLoader(async (refresh) => {
-  const account = await request("account/read", { refreshToken: refresh });
-  return resolveAccountIdentity(account);
-});
-
-function startCodex() {
-  if (shuttingDown) return;
-  if (codex && codex.exitCode === null) return;
-  const child = spawn("codex", ["app-server", "--stdio"], {
-    cwd: defaultCwd,
-    env: process.env,
-    stdio: ["pipe", "pipe", "pipe"],
-    detached: process.platform !== "win32",
-  });
-  codex = child;
-  connected = false;
-  stdoutBuffer = "";
-  child.stdout.setEncoding("utf8");
-  child.stdout.on("data", (chunk) => {
-    stdoutBuffer += chunk;
-    for (;;) {
-      const pos = stdoutBuffer.indexOf("\n");
-      if (pos < 0) break;
-      const line = stdoutBuffer.slice(0, pos).trim();
-      stdoutBuffer = stdoutBuffer.slice(pos + 1);
-      if (!line) continue;
-      try { handleCodex(JSON.parse(line)); }
-      catch (error) { console.error("[codex-webui] invalid app-server JSON:", line, error); }
-    }
-  });
-  child.stderr.setEncoding("utf8");
-  child.stderr.on("data", (data) => console.error("[codex app-server]", String(data).trimEnd()));
-  child.on("exit", (code, signal) => {
-    connected = false;
-    accountLoader.invalidate();
-    reviewDiffs.clear();
-    requests.clear();
-    turnSummaries.clear();
-    threadNames.clear();
-    broadcast({ type: "bridge/status", status: "disconnected", code, signal });
-    for (const item of pending.values()) item.reject(new Error("Codex app-server exited"));
-    pending.clear();
-    if (codex === child) codex = null;
-    if (shuttingDown) maybeFinishShutdown();
-    else restartTimer = setTimeout(startCodex, 1000);
-  });
-  initialize().catch((error) => {
-    console.error("[codex-webui] initialize failed", error);
-    terminateCodex();
-  });
-}
-
-function terminateCodex(signal: NodeJS.Signals = "SIGTERM") {
-  const child = codex;
-  if (!child || child.exitCode !== null) return;
-  if (process.platform !== "win32" && child.pid) {
-    try { process.kill(-child.pid, signal); return; }
-    catch { /* Fall back to terminating the wrapper process. */ }
-  }
-  child.kill(signal);
-}
-
-function maybeFinishShutdown() {
-  if (shuttingDown && httpClosed && !codex) process.exit(0);
-}
-
-function sendRaw(message: any) {
-  if (shuttingDown) throw new Error("Codex WebUI is shutting down");
-  startCodex();
-  codex!.stdin.write(JSON.stringify(message) + "\n");
-}
-
-function request(method: string, params: any = {}) {
-  const id = seq++;
-  sendRaw({ id, method, params });
-  return new Promise<any>((resolvePromise, reject) => {
-    const timer = setTimeout(() => {
-      pending.delete(id);
-      reject(new Error(`Codex request timed out: ${method}`));
-    }, 30000);
-    pending.set(id, {
-      resolve: (value) => { clearTimeout(timer); resolvePromise(value); },
-      reject: (error) => { clearTimeout(timer); reject(error); },
-    });
-  });
-}
-
-async function initialize() {
-  const result = await request("initialize", {
-    clientInfo: { name: "codex-webui", title: "Codex WebUI", version: "0.2.0" },
-    capabilities: { experimentalApi: true },
-  });
-  sendRaw({ method: "initialized", params: {} });
-  if (typeof result?.codexHome === "string") codexSessionsRoot = resolve(result.codexHome, "sessions");
-  sidebarProjects.invalidate();
-  connected = true;
-  broadcast({ type: "bridge/status", status: "connected", requests: requestSnapshot(), info: result });
-}
-
-function handleCodex(message: any, source = requests, notify = true) {
-  if (message.id !== undefined && ("result" in message || "error" in message)) {
-    const item = pending.get(Number(message.id));
-    if (item) {
-      pending.delete(Number(message.id));
-      if (message.error) item.reject(new Error(message.error.message || JSON.stringify(message.error)));
-      else item.resolve(message.result);
-      return;
-    }
-  }
-  if (message.id !== undefined && message.method) {
-    const request = source.add(message);
-    if (request && notify) {
-      void apns?.requested(request, threadNames.get(request.params.threadId))
-        .catch(() => console.error("[APNs] Request notification failed"));
-    }
-    if (request || !source.has(message.id)) {
-      broadcast({ type: "codex/request", payload: request || message });
-    }
-    return;
-  }
-  if (message.method) {
-    const p = message.params || {};
-    if (message.method === "serverRequest/resolved") source.resolve(p.requestId, p.threadId);
-    if (message.method === "thread/closed") source.end(p.threadId);
-    if (message.method === "thread/started") rememberPreview(threadNames, p.thread?.id, p.thread?.name);
-    if (message.method === "thread/name/updated") rememberPreview(threadNames, p.threadId, p.threadName ?? p.name ?? "");
-    if (message.method === "item/completed" && p.item?.type === "agentMessage") {
-      if (p.item.delivery === "async" && p.item.id && p.item.questions?.length) {
-        if (notify) void apns?.requested({
-          method: "item/tool/requestUserInput", requestKey: "async:" + p.item.id,
-          params: { threadId: p.threadId, turnId: p.turnId,
-            questions: p.item.questions.map((q: any) => ({ question: q.title, isSecret: q.isSecret })) },
-        }, threadNames.get(p.threadId)).catch(() => console.error("[APNs] Question notification failed"));
-      } else rememberPreview(turnSummaries, p.turnId, p.item.text);
-    }
-    if (message.method === "project/changed" || message.method === "thread/project/updated") sidebarProjects.invalidate();
-    if (message.method === "account/updated") accountLoader.invalidate();
-    if (message.method === "turn/diff/updated") reviewDiffs.record(message.params || {});
-    if (message.method === "item/fileChange/patchUpdated") recordFileChangeDiff(message.params || {});
-    if (message.method === "item/completed" && message.params?.item?.type === "fileChange") {
-      recordFileChangeDiff({ ...message.params, changes: message.params.item.changes });
-    }
-    if (message.method === "turn/completed") {
-      if (notify) void notifyNtfyTurnCompleted(p);
-      else p.webuiNotify = false;
-      source.end(p.threadId, p.turn?.id);
-      if (notify) void apns?.completed(p, threadNames.get(p.threadId), turnSummaries.get(p.turn?.id))
-        .catch(() => console.error("[APNs] Notification failed"));
-      turnSummaries.delete(p.turn?.id);
-    }
-    broadcast({ type: "codex/notification", payload: message });
-  }
-}
-
-async function notifyNtfyTurnCompleted(params: any) {
-  if (!ntfyTopic) return;
-  const turnId = typeof params?.turn?.id === "string" ? params.turn.id : "";
-  const threadId = typeof params?.threadId === "string" ? params.threadId : "";
-  const body = `Codex task completed${threadId ? ` (thread ${threadId.slice(0, 8)})` : ""}`;
-  try {
-    await fetch(`${ntfyUrl}/${encodeURIComponent(ntfyTopic)}`, {
-      method: "POST",
-      headers: { Title: "Codex task completed", Tags: "white_check_mark", ...(turnId ? { "X-Turn-Id": turnId } : {}) },
-      body,
-      signal: AbortSignal.timeout(10000),
-    });
-  } catch (error) {
-    console.error("ntfy notification failed:", error instanceof Error ? error.message : error);
-  }
-}
-
-function recordFileChangeDiff({ threadId, turnId, changes }: any) {
-  const diff = unifiedDiffFromFileChanges(Array.isArray(changes) ? changes : []);
-  if (diff) reviewDiffs.record({ threadId, turnId, diff });
-}
-
-function recordReviewDiffsFromRpc(method: string, params: any, result: any) {
-  if (!["thread/read", "thread/resume", "thread/turns/list"].includes(method)) return;
-  const threadId = result?.thread?.id || params?.threadId;
-  const turns = result?.thread?.turns || result?.data || [];
-  if (typeof threadId !== "string" || !Array.isArray(turns)) return;
-  for (const turn of turns) {
-    const changes = (turn?.items || []).flatMap((item: any) => item?.type === "fileChange" && Array.isArray(item.changes) ? item.changes : []);
-    const diff = unifiedDiffFromFileChanges(changes);
-    if (typeof turn?.id === "string" && diff) reviewDiffs.record({ threadId, turnId: turn.id, diff });
-  }
-}
-
-function recordThreadPathsFromRpc(result: any) {
-  const threads = [result?.thread, ...(Array.isArray(result?.data) ? result.data : [])].filter(Boolean);
-  for (const thread of threads) {
-    if (thread?.cwd) rememberPreview(threadNames, thread.id, thread.name);
-    if (typeof thread?.id === "string" && typeof thread?.path === "string") threadPaths.set(thread.id, thread.path);
-  }
-}
-
-async function readLiveThread(threadId: unknown) {
-  if (typeof threadId !== "string" || !threadId) throw new Error("Invalid thread id");
-  if (router.owns(threadId)) return { active: false, turn: null, lastEventAt: null };
-  let path = threadPaths.get(threadId);
-  if (!path) {
-    const result = await request("thread/read", { threadId, includeTurns: false });
-    recordThreadPathsFromRpc(result);
-    path = threadPaths.get(threadId);
-  }
-  if (!path) return { active: false, turn: null, lastEventAt: null };
-  const child = relative(codexSessionsRoot, resolve(path));
-  const safePath = child && !child.startsWith("..") ? resolveSafeRegularFile(codexSessionsRoot, child) : null;
-  if (!safePath) throw new Error("Thread rollout is outside the Codex sessions directory");
-  return liveSessions.read(safePath);
-}
-
-function broadcast(data: any) {
-  const text = JSON.stringify(data);
-  for (const client of clients) if (client.readyState === WebSocket.OPEN) client.send(text);
-  for (const client of sseClients) if (!client.writableEnded) client.write(`data: ${text}\n\n`);
-}
-
-// Return the catalog needed by /mcp without connection URLs, tool schemas or resources.
-async function mcpStatus() {
-  const servers = [];
-  let cursor: string | null = null;
-  do {
-    const page: any = await request("mcpServerStatus/list", { cursor, limit: 100, detail: "toolsAndAuthOnly" });
-    for (const server of page.data) {
-      servers.push({ name: server.name, status: server.runtimeStatus ?? server.authStatus,
-        tools: Object.keys(server.tools ?? {}).sort() });
-    }
-    if (page.nextCursor && page.nextCursor === cursor) throw new Error("Invalid MCP page");
-    cursor = page.nextCursor;
-  } while (cursor);
-  return { servers };
-}
-
-async function dispatchBrowserMessage(message: any) {
-  const id = message?.id;
-  if (message?.type === "rpc") {
-    try {
-      if (!isAllowedBrowserRpcMethod(message.method)) throw new Error("RPC method is not available to browser clients");
-      const params = message.params || {};
-      if (message.method === "host/queue/recall") {
-        const { input, clientUserMessageId } = await recallQueued(router.request, params);
-        router.forgetQueued(params.threadId, clientUserMessageId);
-        return { type: "rpc/result", id, result: { input } };
-      }
-      if (message.method === "host/queue/steer") return { type: "rpc/result", id, result: await steerQueued(router.request, params) };
-      if (message.method === "host/skills") {
-        const cwd = resolveBrowsePath(params.cwd || defaultCwd, [...browseRoots, defaultCwd], homeDir);
-        const { data } = await request("skills/list", { cwds: [cwd] });
-        const skills = (data[0]?.skills ?? []).filter((skill: any) => skill.enabled)
-          .map((skill: any) => ({ name: skill.name, description: skill.shortDescription || skill.description }));
-        return { type: "rpc/result", id, result: { skills } };
-      }
-      if (message.method === "host/mcp/status") return { type: "rpc/result", id, result: await mcpStatus() };
-      let result;
-      if (message.method === "host/thread/live") result = await readLiveThread(params.threadId);
-      else if (message.method === "host/thread/fork") {
-        // Never forward a client-selected rollout path or configuration overrides.
-        if (typeof params.threadId !== "string" || !params.threadId) throw new Error("Invalid thread id");
-        const { thread } = await request("thread/fork", { threadId: params.threadId });
-        result = { thread };
-      } else result = await router.request(message.method, params);
-      if (message.method === "thread/list" && Array.isArray(result.data)) {
-        result.data = await sidebarProjects.group(result.data, resolve(codexSessionsRoot, ".."));
-      } else if (["thread/start", "thread/read", "host/thread/fork"].includes(message.method) && result.thread) {
-        [result.thread] = await sidebarProjects.group([result.thread], resolve(codexSessionsRoot, ".."));
-      }
-      recordThreadPathsFromRpc(result);
-      recordReviewDiffsFromRpc(message.method, params, result);
-      return { type: "rpc/result", id, result };
-    } catch (error) {
-      return rpcErrorPayload(id, error);
-    }
-  }
-  if (message?.type === "codex/response" || message?.type === "codex/error") {
-    const reply = message.type === "codex/error" ? { error: message.error } : { result: message.result };
-    const source = daemonRequests.has(message.requestId) ? daemonRequests : requests;
-    const params = source.answer(message.requestId, message.requestKey, () => {
-      if (source === daemonRequests) return daemon.send({ id: daemonRequests.originalId(message.requestId), ...reply });
-      if (!connected || !codex?.stdin.writable) throw new Error("Codex is disconnected");
-      sendRaw({ id: message.requestId, ...reply });
-    });
-    broadcast({ type: "codex/notification", payload: { method: "serverRequest/resolved", params } });
-    return { type: "ack" };
-  }
-  if (message?.type === "ping") return { type: "pong" };
-  throw new Error("Unsupported browser bridge message");
-}
-
-async function handleClient(client: WebSocket, message: any) {
-  try { client.send(JSON.stringify(await dispatchBrowserMessage(message))); }
-  catch (error) { client.send(JSON.stringify(rpcErrorPayload(message?.id, error))); }
-}
+const windows = windowsRuntime(process.env);
 
 function readJsonBody(req: IncomingMessage, maxBytes = 256_000) {
   return new Promise<any>((resolvePromise, reject) => {
@@ -488,14 +148,6 @@ const mime: Record<string, string> = {
   ".json": "application/json; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon",
 };
 
-const clientConfig = {
-  home: homeDir, defaultCwd, reviewRoot: reviewRoots[0], projectless,
-  defaults: {
-    permissionMode: process.env.CODEX_WEBUI_DEFAULT_PERMISSION_MODE === "full-access" ? "full-access" : "default",
-    model: process.env.CODEX_WEBUI_DEFAULT_MODEL?.trim() || "",
-    effort: process.env.CODEX_WEBUI_DEFAULT_EFFORT?.trim() || "",
-  },
-};
 const versionedAssets = new Set(["/style.css", "/app.bundle.js", "/auth-bootstrap.js", "/favicon.svg"]);
 const assetVersions = new Map<string, { stamp: string; version: string }>();
 
@@ -511,529 +163,967 @@ function assetVersion(path: string) {
   return version;
 }
 
-function sendShell(res: ServerResponse, authenticated: boolean) {
-  const file = resolvePublicAsset("/", publicDir);
-  if (!file) {
-    res.writeHead(404);
-    res.end("Not found");
-    return;
+// Each runtime owns a child, control socket, subscribers, requests, approvals,
+// review diffs and timers. Authentication, the listener and APNs are shared.
+function createBackend(win: typeof windows) {
+  const homeDir = win?.roots[0] || process.env.HOME || process.cwd();
+  const projectless = !win && process.env.CODEX_WEBUI_PROJECTLESS === "true";
+  const configuredReviewRoot = !win && process.env.CODEX_WEBUI_REVIEW_ROOT || null;
+  if (projectless && !configuredReviewRoot) {
+    throw new Error("CODEX_WEBUI_REVIEW_ROOT is required when CODEX_WEBUI_PROJECTLESS=true");
   }
-  const startup = authenticated
-    ? `<meta name="webui-config" content="${encodeURIComponent(JSON.stringify(clientConfig))}">`
-    : passwordSetupRequired() ? '<meta name="webui-setup">' : "";
-  const styles = authenticated ? '<link rel="stylesheet" href="/vendor/katex/katex.min.css"><link rel="stylesheet" href="/vendor/xterm/xterm.css">' : "";
-  const html = readFileSync(file, "utf8")
-    .replace("__ENTRY__", authenticated ? "/app.bundle.js" : "/auth-bootstrap.js")
-    .replace("__STYLES__", styles)
-    .replace(/(href|src)="(\/[^"]+)"/g, (tag, attr, path) => {
-      const version = versionedAssets.has(path) && assetVersion(path);
-      return version ? `${attr}="${path}?v=${version}"` : tag;
-    })
-    .replace("__STARTUP__", startup);
-  res.writeHead(200, { "content-type": mime[".html"], "cache-control": "private, no-store" });
-  res.end(html);
-}
+  const defaultCwd = win?.roots[0] || resolve(process.env.CODEX_WEBUI_CWD || (projectless ? homeDir : appRoot));
+  const browseRoots = win?.roots || defaultBrowseRoots(homeDir);
+  const imageRoots = win?.roots || [...new Set([...browseRoots, resolve(tmpdir()), resolve("/tmp")])];
+  const extraFileRoots = (process.env.CODEX_WEBUI_FILE_ROOTS || "").split(delimiter).filter(isAbsolute);
+  const fileRoots = win?.roots || [...new Set([...imageRoots, defaultCwd, ...extraFileRoots])];
+  const reviewRoots = [resolve(configuredReviewRoot || defaultCwd)];
+  const display = (path: string) => win ? drivePath(path) : path;
+  const mounted = (path?: string | null) => {
+    if (!path) return defaultCwd;
+    if (!win) return path;
+    if (path === "~") return defaultCwd;
+    return path.startsWith("~/") ? resolve(homeDir, path.slice(2)) : mountPath(path);
+  };
+  const pushId = (id: string) => win && id ? "win_" + id : id;
+  const clients = new Set<WebSocket>();
+  const sseClients = new Set<ServerResponse>();
+  const terminalSessions = new Map<WebSocket, ReturnType<typeof createTerminalSession>>();
+  const pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
+  const reviewDiffs = new ReviewDiffStore();
+  const sidebarProjects = createSidebarProjects(request);
+  const liveSessions = new LiveSessionStore();
+  const requests = new PendingRequests();
+  const threadNames = new Map<string, string>();
+  const turnSummaries = new Map<string, string>();
+  function rememberPreview(cache: Map<string, string>, id: string, value: unknown) {
+    if (!apns || !id || typeof value !== "string") return;
+    cache.delete(id);
+    if (value) cache.set(id, value.slice(0, 420));
+    if (cache.size > 512) cache.delete(cache.keys().next().value!);
+  }
+  const threadPaths = new Map<string, string>();
+  let codexSessionsRoot = resolve(homeDir, ".codex", "sessions");
+  const daemon = new DaemonClient(() => resolve(codexSessionsRoot, ".."), win);
+  const daemonRequests = new DaemonRequests();
+  const requestSnapshot = () => [...requests.snapshot(), ...daemonRequests.snapshot()];
+  const router = new ThreadRouter(request, daemon, (message, notify) => {
+    if (message.id !== undefined) message.id = daemonRequests.browserId(message.id);
+    if (message.method === "serverRequest/resolved") message.params.requestId = daemonRequests.browserId(message.params.requestId);
+    handleCodex(message, daemonRequests, notify);
+  }, () => {
+    for (const { id, params } of daemonRequests.disconnect()) {
+      broadcast({ type: "codex/notification", payload: { method: "serverRequest/resolved",
+        params: { threadId: params.threadId, requestId: id } } });
+    }
+  });
+  let seq = 1;
+  let codex: ChildProcessWithoutNullStreams | null = null;
+  let stdoutBuffer = "";
+  let connected = false;
+  let shuttingDown = false;
+  let restartTimer: ReturnType<typeof setTimeout> | null = null;
 
-const server = createServer(async (req, res) => {
-  let url: URL;
-  try { url = new URL(req.url || "/", "http://localhost"); }
-  catch {
-    res.writeHead(400, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
-    res.end(JSON.stringify({ error: "Invalid request URL" }));
-    return;
-  }
-  let decodedPathname = url.pathname;
-  try { decodedPathname = decodeURIComponent(url.pathname); } catch {}
-  const appRoute = req.method === "GET" && (decodedPathname === "/" || /^\/settings(?:\/[^/]+)?\/?$/.test(decodedPathname));
-  const authenticated = isAuthorizedHttpRequest(req, authSecret);
-  if (appRoute || decodedPathname === "/" || decodedPathname === "/index.html") {
-    sendShell(res, authenticated);
-    return;
-  }
-  const loginAssets = new Set(["/style.css", "/favicon.svg", "/auth-bootstrap.js", "/i18n.js", "/codex-brand.js"]);
-  if (url.pathname === "/api/auth/status") {
-    res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
-    res.end(JSON.stringify({
-      setupRequired: passwordSetupRequired() && !authenticated,
-      passwordRequired: browserPasswordConfigured(),
-      authenticated,
-    }));
-    return;
-  }
-  if (url.pathname === "/api/auth/setup") {
-    if (req.method !== "POST") {
-      sendAuthError(res, 405, "Method not allowed", { allow: "POST" });
+  const accountLoader = createAccountIdentityLoader(async (refresh) => {
+    const account = await request("account/read", { refreshToken: refresh });
+    return win ? buildAccountIdentity(account, null) : resolveAccountIdentity(account);
+  });
+
+  function startCodex() {
+    if (shuttingDown || codex || restartTimer) return;
+    if (win && (!existsSync(win.executable) || !existsSync(defaultCwd))) {
+      console.error("[codex-webui] Windows Codex executable or working directory unavailable");
+      restartTimer = setTimeout(() => { restartTimer = null; startCodex(); }, 10000);
       return;
     }
-    let payload: any;
-    try { payload = await readJsonBody(req, 4096); }
-    catch (error) {
-      sendAuthError(res, 400, error instanceof Error ? error.message : "Invalid setup request");
-      return;
-    }
-    const submittedPassword = typeof payload?.password === "string" ? payload.password : "";
-    if (submittedPassword.length < 12 || submittedPassword.length > 256) {
-      sendAuthError(res, 400, "Password must be between 12 and 256 characters");
-      return;
-    }
-    if (!requestMatchesSecret(req, submittedPassword, submittedPassword)) {
-      sendAuthError(res, 403, "Password setup request was rejected");
-      return;
-    }
-    if (!passwordSetupRequired() || passwordSetupInProgress) {
-      sendAuthError(res, 409, "Password setup is no longer available");
-      return;
-    }
-    passwordSetupInProgress = true;
-    try {
-      const credential = createStoredPassword(submittedPassword) as StoredPassword;
-      saveStoredPassword(managedPasswordPath, credential);
-      managedPassword = credential;
-      authSecret = storedPasswordSessionSecret(credential);
-      issueBrowserSession(req, res);
-    } catch (error: any) {
-      if (error?.code === "EEXIST") {
-        try {
-          managedPassword = loadStoredPassword(managedPasswordPath);
-          authSecret = storedPasswordSessionSecret(managedPassword);
-        } catch { /* Keep the original exclusive-create failure as the response. */ }
-        sendAuthError(res, 409, "Password setup is no longer available");
-      } else {
-        console.error("[codex-webui] password setup failed", error);
-        sendAuthError(res, 500, "Unable to save the password");
-      }
-    } finally {
-      passwordSetupInProgress = false;
-    }
-    return;
-  }
-  if (url.pathname === "/api/auth/login") {
-    if (req.method !== "POST") {
-      sendAuthError(res, 405, "Method not allowed", { allow: "POST" });
-      return;
-    }
-    let payload: any;
-    try { payload = await readJsonBody(req, 4096); }
-    catch {
-      sendAuthError(res, 401, "Incorrect password");
-      return;
-    }
-    const submittedPassword = typeof payload?.password === "string" ? payload.password : "";
-    if (!validBrowserPassword(req, submittedPassword)) {
-      sendAuthError(res, 401, "Incorrect password");
-      return;
-    }
-    issueBrowserSession(req, res);
-    return;
-  }
-  if (!authenticated && !loginAssets.has(url.pathname)) {
-    unauthorizedResponse(res);
-    return;
-  }
-  if (url.pathname === "/api/mobile/push") {
-    res.setHeader("cache-control", "no-store");
-    if (!apns) { res.writeHead(404); res.end(); return; }
-    if (req.method !== "PUT" && req.method !== "DELETE") {
-      res.writeHead(405, { allow: "PUT, DELETE" }); res.end(); return;
-    }
-    if (req.headers.origin || req.headers["content-type"]?.split(";")[0] !== "application/json") {
-      res.writeHead(403); res.end(); return;
-    }
-    let input;
-    try { input = await readJsonBody(req, 2048); }
-    catch { res.writeHead(400); res.end(); return; }
-    try { res.writeHead(apns.update(req.method, input)); }
-    catch { res.writeHead(503); }
-    res.end();
-    return;
-  }
-  if (url.pathname === "/api/events") {
-    if (req.method !== "GET") {
-      res.writeHead(405, { "content-type": "application/json; charset=utf-8", allow: "GET" });
-      res.end(JSON.stringify({ error: "Method not allowed" }));
-      return;
-    }
-    res.writeHead(200, {
-      "content-type": "text/event-stream; charset=utf-8",
-      "cache-control": "no-cache, no-transform",
-      connection: "keep-alive",
-      "x-accel-buffering": "no",
-      "x-content-type-options": "nosniff",
+    const child = spawn(win?.executable || "codex", ["app-server", "--stdio"], {
+      cwd: defaultCwd,
+      env: process.env,
+      stdio: ["pipe", "pipe", "pipe"],
+      detached: process.platform !== "win32",
     });
-    res.flushHeaders?.();
-    res.write("retry: 1000\n\n");
-    sseClients.add(res);
-    res.write(`data: ${JSON.stringify({ type: "bridge/status", status: connected ? "connected" : "connecting", requests: requestSnapshot() })}\n\n`);
-    req.on("close", () => sseClients.delete(res));
-    return;
-  }
-  if (url.pathname === "/api/rpc" || url.pathname === "/api/codex/respond") {
-    if (req.method !== "POST") {
-      res.writeHead(405, { "content-type": "application/json; charset=utf-8", allow: "POST" });
-      res.end(JSON.stringify({ error: "Method not allowed" }));
-      return;
-    }
-    try {
-      // A 25 MiB image selection grows by a third when encoded for Codex.
-      const payload = await readJsonBody(req, url.pathname === "/api/rpc" ? 35 * 1024 * 1024 : undefined);
-      const message = url.pathname === "/api/rpc"
-        ? { type: "rpc", id: payload.id, method: payload.method, params: payload.params || {} }
-        : { type: payload.error ? "codex/error" : "codex/response", requestId: payload.requestId, requestKey: payload.requestKey, result: payload.result, error: payload.error };
-      const reply = await dispatchBrowserMessage(message);
-      res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
-      res.end(JSON.stringify(reply));
-    } catch (error) {
-      res.writeHead(400, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
-      res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
-    }
-    return;
-  }
-  if (url.pathname === "/api/health") {
-    res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-    res.end(JSON.stringify({ ok: true, codex: connected, version: "0.2.0", apns: !!apns }));
-    return;
-  }
-  if (url.pathname === "/api/config") {
-    res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-    res.end(JSON.stringify(clientConfig));
-    return;
-  }
-  if (url.pathname === "/api/workspace/context") {
-    try {
-      const context = readWorkspaceContext(url.searchParams.get("cwd") || defaultCwd, browseRoots);
-      res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-      res.end(JSON.stringify(context));
-    } catch (error) {
-      res.writeHead(400, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-      res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
-    }
-    return;
-  }
-  if (url.pathname === "/api/files/search") {
-    try {
-      const cwd = url.searchParams.get("cwd") || defaultCwd;
-      const query = url.searchParams.get("query") || "";
-      const items = await searchWorkspaceFiles(cwd, query, { allowedRoots: browseRoots, limit: 30 });
-      res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-      res.end(JSON.stringify({ cwd, query, items }));
-    } catch (error) {
-      res.writeHead(400, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-      res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
-    }
-    return;
-  }
-  if (url.pathname === "/api/files/upload") {
-    const reply = (status: number, payload: object) => {
-      res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", allow: "POST" });
-      res.end(JSON.stringify(payload));
-    };
-    if (req.method !== "POST") return reply(405, { error: "Method not allowed" });
-    if (req.headers["content-type"] !== "application/octet-stream") {
-      return reply(415, { error: "Expected a binary file upload" });
-    }
-    const maxBytes = 25 * 1024 * 1024;
-    const name = basename((url.searchParams.get("name") || "").replaceAll("\\", "/"))
-      .replace(/[\u0000-\u001f\u007f]/g, "_");
-    if (!name || name === "." || name === ".." || Buffer.byteLength(name) > 255) {
-      return reply(400, { error: "Invalid file name" });
-    }
-    if (Number(req.headers["content-length"]) > maxBytes) {
-      req.resume();
-      return reply(413, { error: "Files must be 25 MB or smaller" });
-    }
-    let directory: string | undefined;
-    try {
-      const chunks: Buffer[] = [];
-      let size = 0;
-      for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-        size += chunk.length;
-        if (size > maxBytes) {
-          req.resume();
-          return reply(413, { error: "Files must be 25 MB or smaller" });
-        }
-        chunks.push(chunk);
+    codex = child;
+    connected = false;
+    stdoutBuffer = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      stdoutBuffer += chunk;
+      for (;;) {
+        const pos = stdoutBuffer.indexOf("\n");
+        if (pos < 0) break;
+        const line = stdoutBuffer.slice(0, pos).trim();
+        stdoutBuffer = stdoutBuffer.slice(pos + 1);
+        if (!line) continue;
+        try { handleCodex(JSON.parse(line)); }
+        catch (error) { console.error("[codex-webui] invalid app-server JSON:", line, error); }
       }
-      const root = join(appRoot, "tmp");
-      await mkdir(root, { recursive: true, mode: 0o700 });
-      if (!(await lstat(root)).isDirectory()) throw new Error("Upload directory is unavailable");
-      directory = await mkdtemp(join(root, "attachment-"));
-      const path = join(directory, name);
-      await writeFile(path, Buffer.concat(chunks, size), { flag: "wx", mode: 0o600 });
-      reply(201, { path });
-    } catch {
-      if (directory) await rm(directory, { recursive: true, force: true }).catch(() => {});
-      reply(500, { error: "Could not save the attachment" });
-    }
-    return;
-  }
-  if (url.pathname === "/api/files/download" || url.pathname === "/api/files/preview-asset") {
-    if (req.method !== "GET") {
-      res.writeHead(405, { "content-type": "application/json; charset=utf-8", allow: "GET", "cache-control": "no-store" });
-      res.end(JSON.stringify({ error: "Method not allowed" }));
-      return;
-    }
-    try {
-      const options = {
-        cwd: url.searchParams.get("cwd") || defaultCwd,
-        home: homeDir,
-        allowedRoots: fileRoots,
-      };
-      const entry = url.searchParams.get("path");
-      const file = url.pathname === "/api/files/preview-asset"
-        ? resolvePreviewAsset(entry, url.searchParams.get("asset"), options)
-        : resolveLocalFile(entry, options);
-      if (/^\.env(?:\.|$)|\.p8$/i.test(file.filename) || file.path === apns?.config.file) {
-        throw new Error("File unavailable");
-      }
-      res.writeHead(200, {
-        "content-type": "application/octet-stream",
-        "content-length": String(file.size),
-        "content-disposition": `attachment; filename="download"; filename*=UTF-8''${encodeContentDispositionFilename(file.filename)}`,
-        "cache-control": "no-store",
-        "cross-origin-resource-policy": "same-origin",
-        "x-content-type-options": "nosniff",
-      });
-      const stream = createReadStream(file.path);
-      stream.on("error", () => res.destroy());
-      req.on("aborted", () => stream.destroy());
-      stream.pipe(res);
-    } catch {
-      res.writeHead(404, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
-      res.end(JSON.stringify({ error: "File unavailable" }));
-    }
-    return;
-  }
-  if (url.pathname === "/api/images/local") {
-    if (req.method !== "GET") {
-      res.writeHead(405, { "content-type": "application/json; charset=utf-8", allow: "GET", "cache-control": "no-store" });
-      res.end(JSON.stringify({ error: "Method not allowed" }));
-      return;
-    }
-    try {
-      const image = resolveLocalImage(url.searchParams.get("path"), {
-        cwd: url.searchParams.get("cwd") || defaultCwd,
-        home: homeDir,
-        allowedRoots: imageRoots,
-      });
-      res.writeHead(200, {
-        "content-type": image.contentType,
-        "content-length": String(image.size),
-        "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(image.filename)}`,
-        "cache-control": "private, max-age=60",
-        "cross-origin-resource-policy": "same-origin",
-        "x-content-type-options": "nosniff",
-      });
-      res.end(readFileSync(image.path));
-    } catch {
-      res.writeHead(404, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
-      res.end(JSON.stringify({ error: "Image unavailable" }));
-    }
-    return;
-  }
-  if (url.pathname === "/api/account" || url.pathname === "/api/account/avatar") {
-    const proxied = Boolean(req.headers["x-forwarded-for"] || req.headers.forwarded || req.headers["x-real-ip"]);
-    if (proxied || !isLocalAccountRequest(req.socket.remoteAddress, req.headers.host, req.headers["sec-fetch-site"] as string | undefined)) {
-      res.writeHead(403, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-      res.end(JSON.stringify({ error: "Account identity is available only on localhost" }));
-      return;
-    }
-    try {
-      const account = await accountLoader.get(url.searchParams.get("refresh") === "1");
-      if (url.pathname === "/api/account") {
-        res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
-        res.end(JSON.stringify(toPublicAccountIdentity(account)));
-        return;
-      }
-      if (!account.imageUrl) {
-        res.writeHead(404, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-        res.end(JSON.stringify({ error: "No profile avatar" }));
-        return;
-      }
-      const avatar = await fetchProfileAvatar(account.imageUrl);
-      res.writeHead(200, {
-        "content-type": avatar.contentType,
-        "content-length": String(avatar.body.byteLength),
-        "cache-control": "private, max-age=300",
-        "x-content-type-options": "nosniff",
-      });
-      res.end(avatar.body);
-    } catch (error) {
-      console.warn("[codex-webui] account request failed:", error instanceof Error ? error.message : String(error));
-      if (url.pathname === "/api/account/avatar") {
-        res.writeHead(502, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-        res.end(JSON.stringify({ error: "Profile avatar unavailable" }));
-        return;
-      }
-      res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-      res.end(JSON.stringify(toPublicAccountIdentity(await resolveAccountIdentity({ account: null, requiresOpenaiAuth: true }))));
-    }
-    return;
-  }
-  if (url.pathname === "/api/folders") {
-    try {
-      const workspaceRoot = url.searchParams.get("workspaceRoot");
-      const roots = workspaceRoot ? [resolveBrowsePath(workspaceRoot, [...browseRoots, defaultCwd], homeDir)] : browseRoots;
-      const path = resolveBrowsePath(url.searchParams.get("path") || workspaceRoot || "~", roots, homeDir);
-      if (!isDirectory(path)) throw new Error("Directory not found");
-      const listing = listFolders(path, roots, { includeFiles: Boolean(workspaceRoot) });
-      res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-      res.end(JSON.stringify(listing));
-    } catch (error) {
-      res.writeHead(400, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-      res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
-    }
-    return;
-  }
-  if (url.pathname === "/api/review/patch") {
-    if (req.method !== "POST") {
-      res.writeHead(405, { "content-type": "application/json; charset=utf-8", allow: "POST" });
-      res.end(JSON.stringify({ error: "Method not allowed" }));
-      return;
-    }
-    let body = "";
-    req.setEncoding("utf8");
-    req.on("data", chunk => {
-      body += chunk;
-      if (body.length > 2_000_000) req.destroy(new Error("Review patch payload too large"));
     });
-    req.on("end", async () => {
-      let requestPayload: ReturnType<typeof parseReviewPatchRequest> | null = null;
-      let operationStarted = false;
-      let success = false;
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (data) => console.error("[codex app-server]", String(data).trimEnd()));
+    child.on("error", error => console.error("[codex-webui] process error", error.message));
+    child.stdin.on("error", () => { /* close handles broken pipes */ });
+    child.on("close", (code, signal) => {
+      connected = false;
+      accountLoader.invalidate();
+      reviewDiffs.clear();
+      requests.clear();
+      turnSummaries.clear();
+      threadNames.clear();
+      broadcast({ type: "bridge/status", status: "disconnected", code, signal });
+      for (const item of pending.values()) item.reject(new Error("Codex app-server exited"));
+      pending.clear();
+      if (codex === child) codex = null;
+      if (!shuttingDown) restartTimer = setTimeout(() => { restartTimer = null; startCodex(); }, win ? 5000 : 1000);
+    });
+    initialize().catch((error) => {
+      console.error("[codex-webui] initialize failed", error);
+      terminateCodex();
+    });
+  }
+
+  function terminateCodex(signal: NodeJS.Signals = "SIGTERM") {
+    const child = codex;
+    if (!child || child.exitCode !== null) return;
+    if (process.platform !== "win32" && child.pid) {
+      try { process.kill(-child.pid, signal); return; }
+      catch { /* Fall back to terminating the wrapper process. */ }
+    }
+    child.kill(signal);
+  }
+
+  function sendRaw(message: any) {
+    if (shuttingDown) throw new Error("Codex WebUI is shutting down");
+    startCodex();
+    if (!codex) throw new Error("Codex is restarting");
+    codex.stdin.write(JSON.stringify(message) + "\n");
+  }
+
+  function request(method: string, params: any = {}) {
+    const id = seq++;
+    sendRaw({ id, method, params });
+    return new Promise<any>((resolvePromise, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`Codex request timed out: ${method}`));
+      }, 30000);
+      pending.set(id, {
+        resolve: (value) => { clearTimeout(timer); resolvePromise(value); },
+        reject: (error) => { clearTimeout(timer); reject(error); },
+      });
+    });
+  }
+
+  async function initialize() {
+    const result = await request("initialize", {
+      clientInfo: { name: "codex-webui", title: "Codex WebUI", version: "0.2.0" },
+      capabilities: { experimentalApi: true },
+    });
+    sendRaw({ method: "initialized", params: {} });
+    if (typeof result?.codexHome === "string") codexSessionsRoot = resolve(mounted(result.codexHome), "sessions");
+    sidebarProjects.invalidate();
+    connected = true;
+    broadcast({ type: "bridge/status", status: "connected", requests: requestSnapshot(), info: result });
+  }
+
+  function handleCodex(message: any, source = requests, notify = true) {
+    if (message.id !== undefined && ("result" in message || "error" in message)) {
+      const item = pending.get(Number(message.id));
+      if (item) {
+        pending.delete(Number(message.id));
+        if (message.error) item.reject(new Error(message.error.message || JSON.stringify(message.error)));
+        else item.resolve(message.result);
+        return;
+      }
+    }
+    if (message.id !== undefined && message.method) {
+      const request = source.add(message);
+      if (request && notify) {
+        void apns?.requested({...request, params: {...request.params, threadId: pushId(request.params.threadId)}}, threadNames.get(request.params.threadId))
+          .catch(() => console.error("[APNs] Request notification failed"));
+      }
+      if (request || !source.has(message.id)) {
+        broadcast({ type: "codex/request", payload: request || message });
+      }
+      return;
+    }
+    if (message.method) {
+      const p = message.params || {};
+      if (message.method === "serverRequest/resolved") source.resolve(p.requestId, p.threadId);
+      if (message.method === "thread/closed") source.end(p.threadId);
+      if (win && typeof p.thread?.cwd === "string") p.thread.cwd = windowsDisplayPath(p.thread.cwd);
+      if (message.method === "thread/started") rememberPreview(threadNames, p.thread?.id, p.thread?.name);
+      if (message.method === "thread/name/updated") rememberPreview(threadNames, p.threadId, p.threadName ?? p.name ?? "");
+      if (message.method === "item/completed" && p.item?.type === "agentMessage") {
+        if (p.item.delivery === "async" && p.item.id && p.item.questions?.length) {
+          if (notify) void apns?.requested({
+            method: "item/tool/requestUserInput", requestKey: "async:" + p.item.id,
+            params: { threadId: pushId(p.threadId), turnId: p.turnId,
+              questions: p.item.questions.map((q: any) => ({ question: q.title, isSecret: q.isSecret })) },
+          }, threadNames.get(p.threadId)).catch(() => console.error("[APNs] Question notification failed"));
+        } else rememberPreview(turnSummaries, p.turnId, p.item.text);
+      }
+      if (message.method === "project/changed" || message.method === "thread/project/updated") sidebarProjects.invalidate();
+      if (message.method === "account/updated") accountLoader.invalidate();
+      if (message.method === "turn/diff/updated") reviewDiffs.record(message.params || {});
+      if (message.method === "item/fileChange/patchUpdated") recordFileChangeDiff(message.params || {});
+      if (message.method === "item/completed" && message.params?.item?.type === "fileChange") {
+        recordFileChangeDiff({ ...message.params, changes: message.params.item.changes });
+      }
+      if (message.method === "turn/completed") {
+        if (notify) void notifyNtfyTurnCompleted(p);
+        else p.webuiNotify = false;
+        source.end(p.threadId, p.turn?.id);
+        if (notify) void apns?.completed({...p, threadId: pushId(p.threadId)}, threadNames.get(p.threadId), turnSummaries.get(p.turn?.id))
+          .catch(() => console.error("[APNs] Notification failed"));
+        turnSummaries.delete(p.turn?.id);
+      }
+      broadcast({ type: "codex/notification", payload: message });
+    }
+  }
+
+  async function notifyNtfyTurnCompleted(params: any) {
+    if (!ntfyTopic) return;
+    const turnId = typeof params?.turn?.id === "string" ? params.turn.id : "";
+    const threadId = typeof params?.threadId === "string" ? params.threadId : "";
+    const body = `Codex task completed${threadId ? ` (thread ${threadId.slice(0, 8)})` : ""}`;
+    try {
+      await fetch(`${ntfyUrl}/${encodeURIComponent(ntfyTopic)}`, {
+        method: "POST",
+        headers: { Title: "Codex task completed", Tags: "white_check_mark", ...(turnId ? { "X-Turn-Id": turnId } : {}) },
+        body,
+        signal: AbortSignal.timeout(10000),
+      });
+    } catch (error) {
+      console.error("ntfy notification failed:", error instanceof Error ? error.message : error);
+    }
+  }
+
+  function recordFileChangeDiff({ threadId, turnId, changes }: any) {
+    const diff = unifiedDiffFromFileChanges(Array.isArray(changes) ? changes : []);
+    if (diff) reviewDiffs.record({ threadId, turnId, diff });
+  }
+
+  function recordReviewDiffsFromRpc(method: string, params: any, result: any) {
+    if (!["thread/read", "thread/resume", "thread/turns/list"].includes(method)) return;
+    const threadId = result?.thread?.id || params?.threadId;
+    const turns = result?.thread?.turns || result?.data || [];
+    if (typeof threadId !== "string" || !Array.isArray(turns)) return;
+    for (const turn of turns) {
+      const changes = (turn?.items || []).flatMap((item: any) => item?.type === "fileChange" && Array.isArray(item.changes) ? item.changes : []);
+      const diff = unifiedDiffFromFileChanges(changes);
+      if (typeof turn?.id === "string" && diff) reviewDiffs.record({ threadId, turnId: turn.id, diff });
+    }
+  }
+
+  function recordThreadPathsFromRpc(result: any) {
+    const threads = [result?.thread, ...(Array.isArray(result?.data) ? result.data : [])].filter(Boolean);
+    for (const thread of threads) {
+      if (thread?.cwd) rememberPreview(threadNames, thread.id, thread.name);
+      if (typeof thread?.id === "string" && typeof thread?.path === "string") threadPaths.set(thread.id, thread.path);
+    }
+  }
+
+  async function readLiveThread(threadId: unknown) {
+    if (typeof threadId !== "string" || !threadId) throw new Error("Invalid thread id");
+    if (router.owns(threadId)) return { active: false, turn: null, lastEventAt: null };
+    let path = threadPaths.get(threadId);
+    if (!path) {
+      const result = await request("thread/read", { threadId, includeTurns: false });
+      recordThreadPathsFromRpc(result);
+      path = threadPaths.get(threadId);
+    }
+    if (!path) return { active: false, turn: null, lastEventAt: null };
+    const child = relative(codexSessionsRoot, resolve(mounted(path)));
+    const safePath = child && !child.startsWith("..") ? resolveSafeRegularFile(codexSessionsRoot, child) : null;
+    if (!safePath) throw new Error("Thread rollout is outside the Codex sessions directory");
+    return liveSessions.read(safePath);
+  }
+
+  function broadcast(data: any) {
+    const text = JSON.stringify(data);
+    for (const client of clients) if (client.readyState === WebSocket.OPEN) client.send(text);
+    for (const client of sseClients) if (!client.writableEnded) client.write(`data: ${text}\n\n`);
+  }
+
+  // Return the catalog needed by /mcp without connection URLs, tool schemas or resources.
+  async function mcpStatus() {
+    const servers = [];
+    let cursor: string | null = null;
+    do {
+      const page: any = await request("mcpServerStatus/list", { cursor, limit: 100, detail: "toolsAndAuthOnly" });
+      for (const server of page.data) {
+        servers.push({ name: server.name, status: server.runtimeStatus ?? server.authStatus,
+          tools: Object.keys(server.tools ?? {}).sort() });
+      }
+      if (page.nextCursor && page.nextCursor === cursor) throw new Error("Invalid MCP page");
+      cursor = page.nextCursor;
+    } while (cursor);
+    return { servers };
+  }
+
+  async function dispatchBrowserMessage(message: any) {
+    const id = message?.id;
+    if (message?.type === "rpc") {
       try {
-        const payload = JSON.parse(body || "{}");
-        requestPayload = parseReviewPatchRequest(payload);
-        const stored = reviewDiffs.begin(requestPayload.threadId, requestPayload.turnId, requestPayload.action);
-        operationStarted = true;
-        const threadResult = await request("thread/read", { threadId: requestPayload.threadId, includeTurns: false });
-        const cwd = threadResult?.thread?.cwd;
-        if (typeof cwd !== "string" || !cwd) throw new Error("Thread working directory is unavailable");
-        const result = await applyReviewPatch({ cwd, diff: stored.diff, action: requestPayload.action }, reviewRoots);
-        success = true;
+        if (!isAllowedBrowserRpcMethod(message.method)) throw new Error("RPC method is not available to browser clients");
+        const params = message.params || {};
+        if (message.method === "host/queue/recall") {
+          const { input, clientUserMessageId } = await recallQueued(router.request, params);
+          router.forgetQueued(params.threadId, clientUserMessageId);
+          return { type: "rpc/result", id, result: { input } };
+        }
+        if (message.method === "host/queue/steer") return { type: "rpc/result", id, result: await steerQueued(router.request, params) };
+        if (message.method === "host/skills") {
+          const cwd = resolveBrowsePath(mounted(params.cwd), [...browseRoots, defaultCwd], homeDir);
+          const { data } = await request("skills/list", { cwds: [display(cwd)] });
+          const skills = (data[0]?.skills ?? []).filter((skill: any) => skill.enabled)
+            .map((skill: any) => ({ name: skill.name, description: skill.shortDescription || skill.description }));
+          return { type: "rpc/result", id, result: { skills } };
+        }
+        if (message.method === "host/mcp/status") return { type: "rpc/result", id, result: await mcpStatus() };
+        let result;
+        if (message.method === "host/thread/live") result = await readLiveThread(params.threadId);
+        else if (message.method === "host/thread/fork") {
+          // Never forward a client-selected rollout path or configuration overrides.
+          if (typeof params.threadId !== "string" || !params.threadId) throw new Error("Invalid thread id");
+          const { thread } = await request("thread/fork", { threadId: params.threadId });
+          result = { thread };
+        } else result = await router.request(message.method, params);
+        if (message.method === "thread/list" && Array.isArray(result.data)) {
+          result.data = await sidebarProjects.group(result.data, resolve(codexSessionsRoot, ".."));
+        } else if (["thread/start", "thread/read", "host/thread/fork"].includes(message.method) && result.thread) {
+          [result.thread] = await sidebarProjects.group([result.thread], resolve(codexSessionsRoot, ".."));
+        }
+        if (win) {
+          const threads = message.method === "thread/list" ? result.data : [result?.thread];
+          for (const thread of threads || []) if (thread?.cwd) thread.cwd = windowsDisplayPath(thread.cwd);
+        }
+        recordThreadPathsFromRpc(result);
+        recordReviewDiffsFromRpc(message.method, params, result);
+        return { type: "rpc/result", id, result };
+      } catch (error) {
+        return rpcErrorPayload(id, error);
+      }
+    }
+    if (message?.type === "codex/response" || message?.type === "codex/error") {
+      const reply = message.type === "codex/error" ? { error: message.error } : { result: message.result };
+      const source = daemonRequests.has(message.requestId) ? daemonRequests : requests;
+      const params = source.answer(message.requestId, message.requestKey, () => {
+        if (source === daemonRequests) return daemon.send({ id: daemonRequests.originalId(message.requestId), ...reply });
+        if (!connected || !codex?.stdin.writable) throw new Error("Codex is disconnected");
+        sendRaw({ id: message.requestId, ...reply });
+      });
+      broadcast({ type: "codex/notification", payload: { method: "serverRequest/resolved", params } });
+      return { type: "ack" };
+    }
+    if (message?.type === "ping") return { type: "pong" };
+    throw new Error("Unsupported browser bridge message");
+  }
+
+  async function handleClient(client: WebSocket, message: any) {
+    try { client.send(JSON.stringify(await dispatchBrowserMessage(message))); }
+    catch (error) { client.send(JSON.stringify(rpcErrorPayload(message?.id, error))); }
+  }
+
+  const clientConfig = {
+    home: display(homeDir), defaultCwd: display(defaultCwd), reviewRoot: display(reviewRoots[0]), projectless,
+    ...(windows ? {runtime: win ? "windows" : "wsl"} : {}),
+    defaults: {
+      permissionMode: process.env.CODEX_WEBUI_DEFAULT_PERMISSION_MODE === "full-access" ? "full-access" : "default",
+      model: process.env.CODEX_WEBUI_DEFAULT_MODEL?.trim() || "",
+      effort: process.env.CODEX_WEBUI_DEFAULT_EFFORT?.trim() || "",
+    },
+  };
+  function sendShell(res: ServerResponse, authenticated: boolean) {
+    const file = resolvePublicAsset("/", publicDir);
+    if (!file) {
+      res.writeHead(404);
+      res.end("Not found");
+      return;
+    }
+    const startup = authenticated
+      ? `<meta name="webui-config" content="${encodeURIComponent(JSON.stringify(clientConfig))}">`
+      : passwordSetupRequired() ? '<meta name="webui-setup">' : "";
+    const styles = authenticated ? '<link rel="stylesheet" href="/vendor/katex/katex.min.css"><link rel="stylesheet" href="/vendor/xterm/xterm.css">' : "";
+    const html = readFileSync(file, "utf8")
+      .replace("__ENTRY__", authenticated ? "/app.bundle.js" : "/auth-bootstrap.js")
+      .replace("__STYLES__", styles)
+      .replace(/(href|src)="(\/[^"]+)"/g, (tag, attr, path) => {
+        const version = versionedAssets.has(path) && assetVersion(path);
+        return version ? `${attr}="${path}?v=${version}"` : tag;
+      })
+      .replace("__STARTUP__", startup);
+    res.writeHead(200, { "content-type": mime[".html"], "cache-control": "private, no-store" });
+    res.end(html);
+  }
+
+  async function http(req: IncomingMessage, res: ServerResponse) {
+    let url: URL;
+    try { url = new URL(req.url || "/", "http://localhost"); }
+    catch {
+      res.writeHead(400, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+      res.end(JSON.stringify({ error: "Invalid request URL" }));
+      return;
+    }
+    let decodedPathname = url.pathname;
+    try { decodedPathname = decodeURIComponent(url.pathname); } catch {}
+    const appRoute = req.method === "GET" && (decodedPathname === "/" || /^\/settings(?:\/[^/]+)?\/?$/.test(decodedPathname));
+    const authenticated = isAuthorizedHttpRequest(req, authSecret);
+    if (appRoute || decodedPathname === "/" || decodedPathname === "/index.html") {
+      sendShell(res, authenticated);
+      return;
+    }
+    const loginAssets = new Set(["/style.css", "/favicon.svg", "/auth-bootstrap.js", "/i18n.js", "/codex-brand.js"]);
+    if (url.pathname === "/api/auth/status") {
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+      res.end(JSON.stringify({
+        setupRequired: passwordSetupRequired() && !authenticated,
+        passwordRequired: browserPasswordConfigured(),
+        authenticated,
+      }));
+      return;
+    }
+    if (url.pathname === "/api/auth/setup") {
+      if (req.method !== "POST") {
+        sendAuthError(res, 405, "Method not allowed", { allow: "POST" });
+        return;
+      }
+      let payload: any;
+      try { payload = await readJsonBody(req, 4096); }
+      catch (error) {
+        sendAuthError(res, 400, error instanceof Error ? error.message : "Invalid setup request");
+        return;
+      }
+      const submittedPassword = typeof payload?.password === "string" ? payload.password : "";
+      if (submittedPassword.length < 12 || submittedPassword.length > 256) {
+        sendAuthError(res, 400, "Password must be between 12 and 256 characters");
+        return;
+      }
+      if (!requestMatchesSecret(req, submittedPassword, submittedPassword)) {
+        sendAuthError(res, 403, "Password setup request was rejected");
+        return;
+      }
+      if (!passwordSetupRequired() || passwordSetupInProgress) {
+        sendAuthError(res, 409, "Password setup is no longer available");
+        return;
+      }
+      passwordSetupInProgress = true;
+      try {
+        const credential = createStoredPassword(submittedPassword) as StoredPassword;
+        saveStoredPassword(managedPasswordPath, credential);
+        managedPassword = credential;
+        authSecret = storedPasswordSessionSecret(credential);
+        issueBrowserSession(req, res);
+      } catch (error: any) {
+        if (error?.code === "EEXIST") {
+          try {
+            managedPassword = loadStoredPassword(managedPasswordPath);
+            authSecret = storedPasswordSessionSecret(managedPassword);
+          } catch { /* Keep the original exclusive-create failure as the response. */ }
+          sendAuthError(res, 409, "Password setup is no longer available");
+        } else {
+          console.error("[codex-webui] password setup failed", error);
+          sendAuthError(res, 500, "Unable to save the password");
+        }
+      } finally {
+        passwordSetupInProgress = false;
+      }
+      return;
+    }
+    if (url.pathname === "/api/auth/login") {
+      if (req.method !== "POST") {
+        sendAuthError(res, 405, "Method not allowed", { allow: "POST" });
+        return;
+      }
+      let payload: any;
+      try { payload = await readJsonBody(req, 4096); }
+      catch {
+        sendAuthError(res, 401, "Incorrect password");
+        return;
+      }
+      const submittedPassword = typeof payload?.password === "string" ? payload.password : "";
+      if (!validBrowserPassword(req, submittedPassword)) {
+        sendAuthError(res, 401, "Incorrect password");
+        return;
+      }
+      issueBrowserSession(req, res);
+      return;
+    }
+    if (!authenticated && !loginAssets.has(url.pathname)) {
+      unauthorizedResponse(res);
+      return;
+    }
+    if (url.pathname === "/api/mobile/push") {
+      res.setHeader("cache-control", "no-store");
+      if (!apns) { res.writeHead(404); res.end(); return; }
+      if (req.method !== "PUT" && req.method !== "DELETE") {
+        res.writeHead(405, { allow: "PUT, DELETE" }); res.end(); return;
+      }
+      if (req.headers.origin || req.headers["content-type"]?.split(";")[0] !== "application/json") {
+        res.writeHead(403); res.end(); return;
+      }
+      let input;
+      try { input = await readJsonBody(req, 2048); }
+      catch { res.writeHead(400); res.end(); return; }
+      try { res.writeHead(apns.update(req.method, input)); }
+      catch { res.writeHead(503); }
+      res.end();
+      return;
+    }
+    if (url.pathname === "/api/events") {
+      if (req.method !== "GET") {
+        res.writeHead(405, { "content-type": "application/json; charset=utf-8", allow: "GET" });
+        res.end(JSON.stringify({ error: "Method not allowed" }));
+        return;
+      }
+      res.writeHead(200, {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-cache, no-transform",
+        connection: "keep-alive",
+        "x-accel-buffering": "no",
+        "x-content-type-options": "nosniff",
+      });
+      res.flushHeaders?.();
+      res.write("retry: 1000\n\n");
+      sseClients.add(res);
+      res.write(`data: ${JSON.stringify({ type: "bridge/status", status: connected ? "connected" : "connecting", requests: requestSnapshot() })}\n\n`);
+      req.on("close", () => sseClients.delete(res));
+      return;
+    }
+    if (url.pathname === "/api/rpc" || url.pathname === "/api/codex/respond") {
+      if (req.method !== "POST") {
+        res.writeHead(405, { "content-type": "application/json; charset=utf-8", allow: "POST" });
+        res.end(JSON.stringify({ error: "Method not allowed" }));
+        return;
+      }
+      try {
+        // A 25 MiB image selection grows by a third when encoded for Codex.
+        const payload = await readJsonBody(req, url.pathname === "/api/rpc" ? 35 * 1024 * 1024 : undefined);
+        const message = url.pathname === "/api/rpc"
+          ? { type: "rpc", id: payload.id, method: payload.method, params: payload.params || {} }
+          : { type: payload.error ? "codex/error" : "codex/response", requestId: payload.requestId, requestKey: payload.requestKey, result: payload.result, error: payload.error };
+        const reply = await dispatchBrowserMessage(message);
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+        res.end(JSON.stringify(reply));
+      } catch (error) {
+        res.writeHead(400, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+        res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
+      }
+      return;
+    }
+    if (url.pathname === "/api/health") {
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+      res.end(JSON.stringify({ ok: true, codex: connected, version: "0.2.0", apns: !!apns }));
+      return;
+    }
+    if (url.pathname === "/api/config") {
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+      res.end(JSON.stringify(clientConfig));
+      return;
+    }
+    if (url.pathname === "/api/workspace/context") {
+      try {
+        const context = readWorkspaceContext(mounted(url.searchParams.get("cwd")), browseRoots);
         res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-        res.end(JSON.stringify(result));
+        res.end(JSON.stringify({...context, cwd: display(context.cwd)}));
       } catch (error) {
         res.writeHead(400, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
         res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
-      } finally {
-        if (operationStarted && requestPayload) reviewDiffs.finish(requestPayload.threadId, requestPayload.turnId, requestPayload.action, success);
       }
-    });
-    return;
-  }
-  if (url.pathname.startsWith("/vendor/katex/")) {
-    let relative;
-    try { relative = decodeURIComponent(url.pathname.slice("/vendor/katex/".length)); }
-    catch { res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }); res.end("Not found"); return; }
-    const katexDir = resolve(appRoot, "node_modules/katex/dist");
-    const file = resolveSafeRegularFile(katexDir, relative);
-    if (!file) {
-      res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }); res.end("Not found"); return;
-    }
-    res.writeHead(200, { "content-type": mime[extname(file)] || "application/octet-stream", "cache-control": "public, max-age=86400" });
-    res.end(readFileSync(file));
-    return;
-  }
-  if (url.pathname === "/vendor/xterm/xterm.css") {
-    const xtermDir = resolve(appRoot, "node_modules/@xterm/xterm/css");
-    const file = resolveSafeRegularFile(xtermDir, "xterm.css");
-    if (!file) {
-      res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }); res.end("Not found"); return;
-    }
-    res.writeHead(200, { "content-type": "text/css; charset=utf-8", "cache-control": "public, max-age=86400" });
-    res.end(readFileSync(file));
-    return;
-  }
-  const file = resolvePublicAsset(url.pathname, publicDir);
-  if (!file) {
-    res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }); res.end("Not found"); return;
-  }
-  const version = url.searchParams.get("v");
-  const immutable = version && versionedAssets.has(url.pathname) && version === assetVersion(url.pathname);
-  res.writeHead(200, {
-    "content-type": mime[extname(file)] || "application/octet-stream",
-    "cache-control": immutable ? "private, max-age=31536000, immutable" : "no-store",
-  });
-  res.end(readFileSync(file));
-});
-
-const sseKeepalive = setInterval(() => {
-  for (const client of sseClients) if (!client.writableEnded) client.write(": keepalive\n\n");
-}, 25_000);
-sseKeepalive.unref();
-
-const wss = new WebSocketServer({ noServer: true });
-const terminalWss = new WebSocketServer({ noServer: true });
-server.on("upgrade", (req, socket, head) => {
-  let pathname = "";
-  try { pathname = new URL(req.url || "/", "http://localhost").pathname; }
-  catch { socket.destroy(); return; }
-  if ((pathname !== "/ws" && pathname !== "/terminal") || !isAuthorizedHttpRequest(req, authSecret)) {
-    const body = JSON.stringify({ error: "Authentication required" });
-    socket.end([
-      "HTTP/1.1 401 Unauthorized",
-      "Connection: close",
-      'WWW-Authenticate: Basic realm="Codex WebUI", charset="UTF-8"',
-      "Content-Type: application/json; charset=utf-8",
-      `Content-Length: ${Buffer.byteLength(body)}`,
-      "X-Content-Type-Options: nosniff",
-      "",
-      body,
-    ].join("\r\n"));
-    return;
-  }
-  const target = pathname === "/terminal" ? terminalWss : wss;
-  target.handleUpgrade(req, socket, head, client => target.emit("connection", client, req));
-});
-wss.on("connection", (client) => {
-  clients.add(client);
-  client.send(JSON.stringify({ type: "bridge/status", status: connected ? "connected" : "connecting", requests: requestSnapshot() }));
-  client.on("message", (raw) => {
-    try { handleClient(client, JSON.parse(String(raw))); }
-    catch (error) { client.send(JSON.stringify({ type: "rpc/error", error: String(error) })); }
-  });
-  client.on("close", () => clients.delete(client));
-});
-terminalWss.on("connection", (client, req) => {
-  let terminal: ReturnType<typeof createTerminalSession> | null = null;
-  try {
-    const url = new URL(req.url || "/terminal", "http://localhost");
-    const cwd = resolveTerminalCwd(url.searchParams.get("cwd"), browseRoots, defaultCwd);
-    terminal = createTerminalSession({
-      cwd,
-      cols: 100,
-      rows: 24,
-      onData: data => { if (client.readyState === WebSocket.OPEN) client.send(data); },
-      onExit: event => {
-        if (client.readyState === WebSocket.OPEN) {
-          client.send(`\r\n[Process exited ${event.exitCode}]\r\n`);
-          client.close(1000, "Terminal exited");
-        }
-      },
-    });
-    terminalSessions.set(client, terminal);
-  } catch (error) {
-    console.error("[codex-webui] terminal failed", error);
-    client.close(1011, "Terminal unavailable");
-    return;
-  }
-  client.on("message", (raw, isBinary) => {
-    if (!terminal || raw.byteLength > 1_000_000) return;
-    if (isBinary) {
-      terminal.write(Buffer.from(raw as Buffer).toString("utf8"));
       return;
     }
+    if (url.pathname === "/api/files/search") {
+      try {
+        const cwd = mounted(url.searchParams.get("cwd"));
+        const query = url.searchParams.get("query") || "";
+        const items = await searchWorkspaceFiles(cwd, query, { allowedRoots: browseRoots, limit: 30 });
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+        res.end(JSON.stringify({ cwd: display(cwd), query, items }));
+      } catch (error) {
+        res.writeHead(400, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+        res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
+      }
+      return;
+    }
+    if (url.pathname === "/api/files/upload") {
+      const reply = (status: number, payload: object) => {
+        res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", allow: "POST" });
+        res.end(JSON.stringify(payload));
+      };
+      if (req.method !== "POST") return reply(405, { error: "Method not allowed" });
+      if (req.headers["content-type"] !== "application/octet-stream") {
+        return reply(415, { error: "Expected a binary file upload" });
+      }
+      const maxBytes = 25 * 1024 * 1024;
+      const name = basename((url.searchParams.get("name") || "").replaceAll("\\", "/"))
+        .replace(/[\u0000-\u001f\u007f]/g, "_");
+      if (!name || name === "." || name === ".." || Buffer.byteLength(name) > 255) {
+        return reply(400, { error: "Invalid file name" });
+      }
+      if (Number(req.headers["content-length"]) > maxBytes) {
+        req.resume();
+        return reply(413, { error: "Files must be 25 MB or smaller" });
+      }
+      let directory: string | undefined;
+      try {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+          size += chunk.length;
+          if (size > maxBytes) {
+            req.resume();
+            return reply(413, { error: "Files must be 25 MB or smaller" });
+          }
+          chunks.push(chunk);
+        }
+        const root = win ? join(defaultCwd, ".codex-webui-uploads") : join(appRoot, "tmp");
+        await mkdir(root, { recursive: true, mode: 0o700 });
+        if (!(await lstat(root)).isDirectory()) throw new Error("Upload directory is unavailable");
+        directory = await mkdtemp(join(root, "attachment-"));
+        const path = join(directory, name);
+        await writeFile(path, Buffer.concat(chunks, size), { flag: "wx", mode: 0o600 });
+        reply(201, { path: display(path) });
+      } catch {
+        if (directory) await rm(directory, { recursive: true, force: true }).catch(() => {});
+        reply(500, { error: "Could not save the attachment" });
+      }
+      return;
+    }
+    if (url.pathname === "/api/files/download" || url.pathname === "/api/files/preview-asset") {
+      if (req.method !== "GET") {
+        res.writeHead(405, { "content-type": "application/json; charset=utf-8", allow: "GET", "cache-control": "no-store" });
+        res.end(JSON.stringify({ error: "Method not allowed" }));
+        return;
+      }
+      try {
+        const options = {
+          cwd: mounted(url.searchParams.get("cwd")),
+          home: homeDir,
+          allowedRoots: fileRoots,
+        };
+        const entry = win ? mountedFile(url.searchParams.get("path")) : url.searchParams.get("path");
+        const file = url.pathname === "/api/files/preview-asset"
+          ? resolvePreviewAsset(entry, url.searchParams.get("asset"), options)
+          : resolveLocalFile(entry, options);
+        if (/^\.env(?:\.|$)|\.p8$/i.test(file.filename) || file.path === apns?.config.file) {
+          throw new Error("File unavailable");
+        }
+        res.writeHead(200, {
+          "content-type": "application/octet-stream",
+          "content-length": String(file.size),
+          "content-disposition": `attachment; filename="download"; filename*=UTF-8''${encodeContentDispositionFilename(file.filename)}`,
+          "cache-control": "no-store",
+          "cross-origin-resource-policy": "same-origin",
+          "x-content-type-options": "nosniff",
+        });
+        const stream = createReadStream(file.path);
+        stream.on("error", () => res.destroy());
+        req.on("aborted", () => stream.destroy());
+        stream.pipe(res);
+      } catch {
+        res.writeHead(404, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+        res.end(JSON.stringify({ error: "File unavailable" }));
+      }
+      return;
+    }
+    if (url.pathname === "/api/images/local") {
+      if (req.method !== "GET") {
+        res.writeHead(405, { "content-type": "application/json; charset=utf-8", allow: "GET", "cache-control": "no-store" });
+        res.end(JSON.stringify({ error: "Method not allowed" }));
+        return;
+      }
+      try {
+        const image = resolveLocalImage(win ? mountedFile(url.searchParams.get("path")) : url.searchParams.get("path"), {
+          cwd: mounted(url.searchParams.get("cwd")),
+          home: homeDir,
+          allowedRoots: imageRoots,
+        });
+        res.writeHead(200, {
+          "content-type": image.contentType,
+          "content-length": String(image.size),
+          "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(image.filename)}`,
+          "cache-control": "private, max-age=60",
+          "cross-origin-resource-policy": "same-origin",
+          "x-content-type-options": "nosniff",
+        });
+        res.end(readFileSync(image.path));
+      } catch {
+        res.writeHead(404, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+        res.end(JSON.stringify({ error: "Image unavailable" }));
+      }
+      return;
+    }
+    if (url.pathname === "/api/account" || url.pathname === "/api/account/avatar") {
+      const proxied = Boolean(req.headers["x-forwarded-for"] || req.headers.forwarded || req.headers["x-real-ip"]);
+      if (proxied || !isLocalAccountRequest(req.socket.remoteAddress, req.headers.host, req.headers["sec-fetch-site"] as string | undefined)) {
+        res.writeHead(403, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+        res.end(JSON.stringify({ error: "Account identity is available only on localhost" }));
+        return;
+      }
+      try {
+        const account = await accountLoader.get(url.searchParams.get("refresh") === "1");
+        if (url.pathname === "/api/account") {
+          res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+          res.end(JSON.stringify(toPublicAccountIdentity(account)));
+          return;
+        }
+        if (!account.imageUrl) {
+          res.writeHead(404, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+          res.end(JSON.stringify({ error: "No profile avatar" }));
+          return;
+        }
+        const avatar = await fetchProfileAvatar(account.imageUrl);
+        res.writeHead(200, {
+          "content-type": avatar.contentType,
+          "content-length": String(avatar.body.byteLength),
+          "cache-control": "private, max-age=300",
+          "x-content-type-options": "nosniff",
+        });
+        res.end(avatar.body);
+      } catch (error) {
+        console.warn("[codex-webui] account request failed:", error instanceof Error ? error.message : String(error));
+        if (url.pathname === "/api/account/avatar") {
+          res.writeHead(502, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+          res.end(JSON.stringify({ error: "Profile avatar unavailable" }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+        res.end(JSON.stringify(toPublicAccountIdentity(await resolveAccountIdentity({ account: null, requiresOpenaiAuth: true }))));
+      }
+      return;
+    }
+    if (url.pathname === "/api/folders") {
+      try {
+        const workspaceRoot = url.searchParams.get("workspaceRoot");
+        const roots = workspaceRoot ? [resolveBrowsePath(mounted(workspaceRoot), [...browseRoots, defaultCwd], homeDir)] : browseRoots;
+        const input = url.searchParams.get("path") || workspaceRoot || "~";
+        if (win && !workspaceRoot && input === "/") {
+          res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+          res.end(JSON.stringify({path:"/", parent:null, folders:roots.map(root=>({name:display(root), path:display(root)}))}));
+          return;
+        }
+        const path = resolveBrowsePath(win ? mounted(input) : input, roots, homeDir);
+        if (!isDirectory(path)) throw new Error("Directory not found");
+        const listing = listFolders(path, roots, { includeFiles: Boolean(workspaceRoot) });
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+        if (win) {
+          listing.path = display(listing.path);
+          listing.parent = listing.parent ? display(listing.parent) : workspaceRoot ? null : "/";
+          for (const row of [...listing.folders, ...(listing.files || [])]) row.path = display(row.path);
+        }
+        res.end(JSON.stringify(listing));
+      } catch (error) {
+        res.writeHead(400, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+        res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
+      }
+      return;
+    }
+    if (url.pathname === "/api/review/patch") {
+      if (req.method !== "POST") {
+        res.writeHead(405, { "content-type": "application/json; charset=utf-8", allow: "POST" });
+        res.end(JSON.stringify({ error: "Method not allowed" }));
+        return;
+      }
+      let body = "";
+      req.setEncoding("utf8");
+      req.on("data", chunk => {
+        body += chunk;
+        if (body.length > 2_000_000) req.destroy(new Error("Review patch payload too large"));
+      });
+      req.on("end", async () => {
+        let requestPayload: ReturnType<typeof parseReviewPatchRequest> | null = null;
+        let operationStarted = false;
+        let success = false;
+        try {
+          const payload = JSON.parse(body || "{}");
+          requestPayload = parseReviewPatchRequest(payload);
+          const stored = reviewDiffs.begin(requestPayload.threadId, requestPayload.turnId, requestPayload.action);
+          operationStarted = true;
+          const threadResult = await request("thread/read", { threadId: requestPayload.threadId, includeTurns: false });
+          const cwd = threadResult?.thread?.cwd;
+          if (typeof cwd !== "string" || !cwd) throw new Error("Thread working directory is unavailable");
+          const result = await applyReviewPatch({ cwd: mounted(cwd), diff: stored.diff, action: requestPayload.action }, reviewRoots);
+          success = true;
+          res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+          res.end(JSON.stringify(result));
+        } catch (error) {
+          res.writeHead(400, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+          res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
+        } finally {
+          if (operationStarted && requestPayload) reviewDiffs.finish(requestPayload.threadId, requestPayload.turnId, requestPayload.action, success);
+        }
+      });
+      return;
+    }
+    if (url.pathname.startsWith("/vendor/katex/")) {
+      let relative;
+      try { relative = decodeURIComponent(url.pathname.slice("/vendor/katex/".length)); }
+      catch { res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }); res.end("Not found"); return; }
+      const katexDir = resolve(appRoot, "node_modules/katex/dist");
+      const file = resolveSafeRegularFile(katexDir, relative);
+      if (!file) {
+        res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }); res.end("Not found"); return;
+      }
+      res.writeHead(200, { "content-type": mime[extname(file)] || "application/octet-stream", "cache-control": "public, max-age=86400" });
+      res.end(readFileSync(file));
+      return;
+    }
+    if (url.pathname === "/vendor/xterm/xterm.css") {
+      const xtermDir = resolve(appRoot, "node_modules/@xterm/xterm/css");
+      const file = resolveSafeRegularFile(xtermDir, "xterm.css");
+      if (!file) {
+        res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }); res.end("Not found"); return;
+      }
+      res.writeHead(200, { "content-type": "text/css; charset=utf-8", "cache-control": "public, max-age=86400" });
+      res.end(readFileSync(file));
+      return;
+    }
+    const file = resolvePublicAsset(url.pathname, publicDir);
+    if (!file) {
+      res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }); res.end("Not found"); return;
+    }
+    const version = url.searchParams.get("v");
+    const immutable = version && versionedAssets.has(url.pathname) && version === assetVersion(url.pathname);
+    res.writeHead(200, {
+      "content-type": mime[extname(file)] || "application/octet-stream",
+      "cache-control": immutable ? "private, max-age=31536000, immutable" : "no-store",
+    });
+    res.end(readFileSync(file));
+  }
+
+  const sseKeepalive = setInterval(() => {
+    for (const client of sseClients) if (!client.writableEnded) client.write(": keepalive\n\n");
+  }, 25_000);
+  sseKeepalive.unref();
+
+  const wss = new WebSocketServer({ noServer: true });
+  const terminalWss = new WebSocketServer({ noServer: true });
+  function upgrade(req: IncomingMessage, socket: import("node:stream").Duplex, head: Buffer) {
+    let pathname = "";
+    try { pathname = new URL(req.url || "/", "http://localhost").pathname; }
+    catch { socket.destroy(); return; }
+    if ((pathname !== "/ws" && pathname !== "/terminal") || !isAuthorizedHttpRequest(req, authSecret)) {
+      const body = JSON.stringify({ error: "Authentication required" });
+      socket.end([
+        "HTTP/1.1 401 Unauthorized",
+        "Connection: close",
+        'WWW-Authenticate: Basic realm="Codex WebUI", charset="UTF-8"',
+        "Content-Type: application/json; charset=utf-8",
+        `Content-Length: ${Buffer.byteLength(body)}`,
+        "X-Content-Type-Options: nosniff",
+        "",
+        body,
+      ].join("\r\n"));
+      return;
+    }
+    const target = pathname === "/terminal" ? terminalWss : wss;
+    target.handleUpgrade(req, socket, head, client => target.emit("connection", client, req));
+  }
+  wss.on("connection", (client) => {
+    clients.add(client);
+    client.send(JSON.stringify({ type: "bridge/status", status: connected ? "connected" : "connecting", requests: requestSnapshot() }));
+    client.on("message", (raw) => {
+      try { handleClient(client, JSON.parse(String(raw))); }
+      catch (error) { client.send(JSON.stringify({ type: "rpc/error", error: String(error) })); }
+    });
+    client.on("close", () => clients.delete(client));
+  });
+  terminalWss.on("connection", (client, req) => {
+    let terminal: ReturnType<typeof createTerminalSession> | null = null;
     try {
-      const resize = normalizeTerminalResize(JSON.parse(String(raw)));
-      if (resize) terminal.resize(resize.cols, resize.rows);
-    } catch { /* Terminal input is sent as binary; ignore malformed control frames. */ }
+      const url = new URL(req.url || "/terminal", "http://localhost");
+      const requested = url.searchParams.get("cwd");
+      const cwd = win ? resolveBrowsePath(mounted(requested), browseRoots, homeDir)
+        : resolveTerminalCwd(requested, browseRoots, defaultCwd);
+      terminal = createTerminalSession({
+        cwd, windowsShell: win?.shell,
+        cols: 100,
+        rows: 24,
+        onData: data => { if (client.readyState === WebSocket.OPEN) client.send(data); },
+        onExit: event => {
+          if (client.readyState === WebSocket.OPEN) {
+            client.send(`\r\n[Process exited ${event.exitCode}]\r\n`);
+            client.close(1000, "Terminal exited");
+          }
+        },
+      });
+      terminalSessions.set(client, terminal);
+    } catch (error) {
+      console.error("[codex-webui] terminal failed", error);
+      client.close(1011, "Terminal unavailable");
+      return;
+    }
+    client.on("message", (raw, isBinary) => {
+      if (!terminal || raw.byteLength > 1_000_000) return;
+      if (isBinary) {
+        terminal.write(Buffer.from(raw as Buffer).toString("utf8"));
+        return;
+      }
+      try {
+        const resize = normalizeTerminalResize(JSON.parse(String(raw)));
+        if (resize) terminal.resize(resize.cols, resize.rows);
+      } catch { /* Terminal input is sent as binary; ignore malformed control frames. */ }
+    });
+    client.on("close", () => {
+      terminalSessions.delete(client);
+      terminal?.kill();
+      terminal = null;
+    });
+    client.on("error", () => client.close());
   });
-  client.on("close", () => {
-    terminalSessions.delete(client);
-    terminal?.kill();
-    terminal = null;
-  });
-  client.on("error", () => client.close());
+
+  function shutdown() {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    router.close();
+    connected = false;
+    if (restartTimer) clearTimeout(restartTimer);
+    restartTimer = null;
+    clearInterval(sseKeepalive);
+    for (const item of pending.values()) item.reject(new Error("Codex WebUI is shutting down"));
+    pending.clear();
+    for (const client of clients) client.terminate();
+    clients.clear();
+    for (const client of sseClients) client.end();
+    sseClients.clear();
+    wss.close();
+    for (const [client, terminal] of terminalSessions) { terminal.kill(); client.terminate(); }
+    terminalSessions.clear();
+    terminalWss.close();
+    terminateCodex();
+  }
+  return { http, upgrade, startCodex, shutdown, terminateCodex, running: () => !!codex };
+}
+
+const local = createBackend(null);
+const nativeWindows = windows && createBackend(windows);
+function selectBackend(req: IncomingMessage) {
+  try {
+    const url = new URL(req.url || "/", "http://localhost");
+    const runtime = url.searchParams.get("runtime");
+    // Existing iOS viewers retain only path and cwd for HTML subresources.
+    // Recover drive paths on these read-only requests only.
+    if (!runtime && nativeWindows && ["/api/files/download", "/api/files/preview-asset", "/api/images/local"].includes(url.pathname)) {
+      if (["cwd","path"].some(key => {
+        const input = url.searchParams.get(key);
+        if (!input) return false;
+        try { mountPath(decodeURIComponent(input)); return true; } catch { return false; }
+      })) return nativeWindows;
+    }
+    if (runtime === "windows") return nativeWindows;
+    if (!runtime || runtime === "wsl") return local;
+  } catch {}
+  return null;
+}
+const server = createServer((req, res) => {
+  const backend = selectBackend(req);
+  if (!backend) { res.writeHead(400); res.end("Invalid or unavailable runtime"); return; }
+  return backend.http(req, res);
+});
+server.on("upgrade", (req, socket, head) => {
+  const backend = selectBackend(req);
+  if (!backend) { socket.destroy(); return; }
+  backend.upgrade(req, socket, head);
 });
 
 const frontendBuild = await Bun.build({
@@ -1045,7 +1135,8 @@ const frontendBuild = await Bun.build({
 });
 if (!frontendBuild.success) throw new Error(`Frontend build failed: ${frontendBuild.logs.join("\n")}`);
 
-startCodex();
+local.startCodex();
+nativeWindows?.startCodex();
 server.listen(port, host, () => {
   console.log(`Codex WebUI listening on http://${host}:${port}`);
   if (passwordSetupRequired()) console.warn(`[codex-webui] LAN password setup is required; the first LAN visitor will create it in ${managedPasswordPath}`);
@@ -1056,31 +1147,20 @@ server.listen(port, host, () => {
 });
 
 function shutdown() {
-  if (shuttingDown) return;
-  shuttingDown = true;
-  router.close();
-  connected = false;
-  if (restartTimer) clearTimeout(restartTimer);
-  restartTimer = null;
-  clearInterval(sseKeepalive);
-  for (const item of pending.values()) item.reject(new Error("Codex WebUI is shutting down"));
-  pending.clear();
-  for (const client of clients) client.terminate();
-  clients.clear();
-  for (const client of sseClients) client.end();
-  sseClients.clear();
-  wss.close();
-  for (const [client, terminal] of terminalSessions) { terminal.kill(); client.terminate(); }
-  terminalSessions.clear();
-  terminalWss.close();
-  terminateCodex();
-  server.close(() => { httpClosed = true; maybeFinishShutdown(); });
+  local.shutdown();
+  nativeWindows?.shutdown();
   server.closeAllConnections?.();
-  const forceExit = setTimeout(() => {
-    terminateCodex("SIGKILL");
+  server.close(() => {
+    const check = setInterval(() => {
+      if (!local.running() && !nativeWindows?.running()) process.exit(0);
+    }, 50);
+    check.unref();
+  });
+  setTimeout(() => {
+    local.terminateCodex("SIGKILL");
+    nativeWindows?.terminateCodex("SIGKILL");
     process.exit(0);
-  }, 5000);
-  forceExit.unref();
+  }, 5000).unref();
 }
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);

@@ -37,7 +37,7 @@ function ensureNodePtySpawnHelper() {
   catch { /* Source builds use build/Release and already carry executable permissions. */ }
 }
 
-export function createTerminalSession({ cwd, cols = 100, rows = 24, onData, onExit }) {
+export function createTerminalSession({ cwd, windowsShell, cols = 100, rows = 24, onData, onExit }) {
   ensureNodePtySpawnHelper();
   const worker = fileURLToPath(new URL('./terminal-worker.js', import.meta.url));
   let session;
@@ -49,7 +49,7 @@ export function createTerminalSession({ cwd, cols = 100, rows = 24, onData, onEx
     onExit({ exitCode, signal, error });
   };
   try {
-    session = spawn(process.env.CODEX_WEBUI_NODE || 'node', [worker, cwd, String(cols), String(rows)], {
+    session = spawn(process.env.CODEX_WEBUI_NODE || 'node', [worker, cwd, String(cols), String(rows), windowsShell || ""], {
       cwd,
       env: process.env,
       stdio: ['pipe', 'pipe', 'pipe', 'ipc'],

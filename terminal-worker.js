@@ -3,8 +3,9 @@ import pty from 'node-pty';
 const cwd = process.argv[2] || process.cwd();
 const cols = Number(process.argv[3]) || 100;
 const rows = Number(process.argv[4]) || 24;
-const shell = process.env.SHELL || (process.platform === 'win32' ? 'powershell.exe' : '/bin/zsh');
-const args = process.platform === 'win32' ? [] : ['-l'];
+const windowsShell = process.argv[5];
+const shell = windowsShell || process.env.SHELL || (process.platform === 'win32' ? 'powershell.exe' : '/bin/zsh');
+const args = windowsShell ? ['-NoLogo', '-NoProfile'] : process.platform === 'win32' ? [] : ['-l'];
 const terminal = pty.spawn(shell, args, {
   name: 'xterm-256color',
   cols,

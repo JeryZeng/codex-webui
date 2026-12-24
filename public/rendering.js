@@ -1,3 +1,4 @@
+import { endpoint } from './runtime.js';
 import { highlightCode } from "./code-highlight.js";
 import { marked } from "marked";
 import katex from "katex";
@@ -47,7 +48,7 @@ const MARKDOWN_EXTENSION = /\.(?:md|markdown)$/i;
 export function parseFileReference(href = "") {
   const value = decodeAttribute(href);
   if (!value || /^(?:https?:|mailto:|#)/i.test(value)) return null;
-  const path = value.replace(/^file:\/\//i, "").replace(/^sandbox:/i, "");
+  const path = value.replace(/^\\\\\?\\(?=[a-z]:)/i, "").replace(/^file:\/\//i, "").replace(/^sandbox:/i, "");
   const match = path.match(/^([^?#]+?)(?::(\d+)(?:-(\d+))?)?$/);
   if (!match) return null;
   const absoluteOrExplicit = /^(?:\/|~\/|\.{1,2}\/|[A-Za-z]:[\\/])/.test(match[1]);
@@ -78,13 +79,13 @@ export function isImageReference(value = "") {
 export function localImageUrl(path, cwd = "") {
   const query = new URLSearchParams({ path: String(path || "") });
   if (cwd) query.set("cwd", String(cwd));
-  return `/api/images/local?${query}`;
+  return endpoint(`/api/images/local?${query}`);
 }
 
 export function localDownloadUrl(path, cwd = "") {
   const query = new URLSearchParams({ path: String(path || "") });
   if (cwd) query.set("cwd", String(cwd));
-  return `/api/files/download?${query}`;
+  return endpoint(`/api/files/download?${query}`);
 }
 
 function imageSource(source, cwd = "", explicit = false) {

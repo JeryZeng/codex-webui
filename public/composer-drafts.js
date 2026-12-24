@@ -1,3 +1,4 @@
+import { scopedKey, windows } from './runtime.js';
 // Images can exceed localStorage quotas. Keep them separate from text so an
 // edit to a caption doesn't rewrite megabytes to the device on every keypress.
 let database;
@@ -38,8 +39,10 @@ async function browserImages(key, parts) {
 // WKWebView uses an ephemeral store and a new loopback port for each tunnel.
 // The app scopes the native store to the authenticated SSH destination.
 export function composerDrafts(input, refresh, warn, images = []) {
-  const native = window.webkit?.messageHandlers?.codexDrafts;
-  const prefix = 'codex-webui-draft:', marker = '\u001ecodex-images:';
+  const store = window.webkit?.messageHandlers?.codexDrafts;
+  const native = windows && store ? {postMessage: ({key,...rest}) =>
+    store.postMessage({key:key.replace(':', ':windows:'), ...rest})} : store;
+  const prefix = scopedKey('codex-webui-draft:'), marker = '\u001ecodex-images:';
   let key, generation = 0, warned = false, savedImages = [];
   const edits = new Map();
   function storageError() {
@@ -47,7 +50,7 @@ export function composerDrafts(input, refresh, warn, images = []) {
     warned = true;
   }
   async function photos(id, parts) {
-    if (!native) return browserImages(id,parts);
+    if (!native) return browserImages(scopedKey(id),parts);
     const key = 'thread:@images:' + id;
     if (parts === undefined) return JSON.parse(await native.postMessage({key}) || '[]');
     await native.postMessage({key,value:parts.length ? JSON.stringify(parts) : ''});
