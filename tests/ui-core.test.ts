@@ -1,6 +1,6 @@
 import { commandSuggestions, submittedCommand, loadAgentThreads } from "../public/slash-commands.js";
 import { describe, expect, test } from "bun:test";
-import { DEFAULT_TURN_PAGE_SIZE, applyComposerSuggestion, createLatestRequestGate, createTurnWindow, filterAppModels, formatMessageTime, getComposerAutocomplete, resolveComposerPlaceholder, selectModelState } from "../public/ui-core.js";
+import { DEFAULT_TURN_PAGE_SIZE, applyComposerSuggestion, createLatestRequestGate, createTurnWindow, filterAppModels, formatMessageTime, getComposerAutocomplete, resolveComposerPlaceholder, selectModelState, workingHeading } from "../public/ui-core.js";
 
 test("message times shorten by local calendar day and year", () => {
   const date = new Date(2025, 11, 31, 9, 7, 4);
@@ -156,4 +156,12 @@ describe("composer autocomplete", () => {
     const slash = getComposerAutocomplete("/plan", 5)!;
     expect(applyComposerSuggestion("/plan", slash, "/plan")).toEqual({ text: "/plan ", cursor: 6 });
   });
+});
+
+test("working titles use complete headings only, across summary parts", () => {
+  expect(workingHeading(["**Checking files**\n\nDetails", "**Verifying"])).toBe("Checking files");
+  expect(workingHeading(["**Checking files**\n\nDetails\n\n**Running tests**"])).toBe("Running tests");
+  expect(workingHeading(["## 校验结果\n\nDetails"])).toBe("校验结果");
+  expect(workingHeading(["plain text with **emphasis**", "**unfinished"])).toBe("");
+  expect(workingHeading(undefined)).toBe("");
 });

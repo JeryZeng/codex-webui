@@ -25,6 +25,9 @@ await page.evaluate(()=>{
   api.notify('item/agentMessage/delta',{turnId:'native-turn',itemId:'item-6',delta:'Implemented the native conversation timeline.'});
   api.notify('item/completed',{turnId:'native-turn',item:{id:'item-6',type:'agentMessage',phase:'final_answer',content:[{type:'output_text',text:'Implemented the native conversation timeline.\n\n- Contiguous tool activity is grouped.\n- The final response is plain Markdown.\n\nUpdated [app.js](/tmp/example.ts:12-14) and [guide](https://example.com/guide).'}]}});
   api.notify('item/completed',{turnId:'native-turn',item:{id:'msg_rollout_duplicate',type:'agentMessage',phase:'final_answer',text:'Implemented the native conversation timeline.\n\n- Contiguous tool activity is grouped.\n- The final response is plain Markdown.\n\nUpdated [app.js](/tmp/example.ts:12-14) and [guide](https://example.com/guide).\n\n<oai-mem-citation>\n<citation_entries>\nMEMORY.md:1-2|note=[internal]\n</citation_entries>\n</oai-mem-citation>'}});
+  const timeline=document.querySelector('[data-turn-id="native-turn"]');
+  if(!timeline.querySelector('[data-worked-for-divider]').hidden||!timeline.querySelector('.assistant-commentary').getClientRects().length)
+    throw new Error('The final message alone must not collapse a running turn');
   api.notify('turn/completed',{turn:{id:'native-turn',durationMs:null,startedAt:100,completedAt:104,items:[
     {id:'native-user',type:'userMessage',content:[{type:'text',text:'Inspect the native conversation layout.'}]},
     {id:'native-commentary-1',type:'agentMessage',phase:'commentary',text:'I’ll inspect the source first.'},
@@ -84,7 +87,6 @@ const result=await page.evaluate(()=>{
     activityRows:activities.map(group=>group.querySelectorAll('.activity-item').length),
     singleActivityDirect:singleActivity?.classList.contains('single')&&getComputedStyle(singleActivity.querySelector('.activity-summary')).display==='none'&&getComputedStyle(singleActivity.querySelector('.activity-items')).display!=='none',
     readRow:(()=>{const row=singleActivity?.querySelector('[data-item-id="native-read"]'),label=row?.querySelector('.activity-label'),detail=row?.querySelector('.activity-detail'),output=row?.nextElementSibling;return row?{text:row.querySelector('.activity-name')?.textContent?.trim(),role:row.getAttribute('role'),ariaExpanded:row.getAttribute('aria-expanded'),labelAndDetailInline:label?.parentElement===detail?.parentElement,outputText:output?.textContent,outputHidden:getComputedStyle(output).display==='none'}:null})(),
-    completedToolIcon:(()=>{const icon=singleActivity?.querySelector('[data-item-id="native-read"] .activity-motion'),svg=icon?.querySelector('svg'),style=icon&&getComputedStyle(icon);return icon?{paths:icon.querySelectorAll('path').length,hasCheckPath:icon.innerHTML.includes('M20 6 9 17l-5-5'),width:style.width,height:style.height,svgWidth:svg?.getBoundingClientRect().width,svgHeight:svg?.getBoundingClientRect().height}:null})(),
     activitySummary:activity?.querySelector('.activity-summary-copy')?.textContent?.trim(),
     activityCount:activity?.querySelector('.activity-summary-count')?.textContent,
     activityFailed:activity?.querySelector('.activity-summary-failed')?.textContent.trim(),
@@ -92,10 +94,11 @@ const result=await page.evaluate(()=>{
     activityStatusExists:!!activity?.querySelector('.activity-status'),
     activityCollapsed:!activity?.querySelector('.activity-summary')?.classList.contains('open')&&getComputedStyle(activity?.querySelector('.activity-items')).display==='none',
     activityOutputCollapsed:getComputedStyle(activity?.querySelector('.activity-output')).display==='none',
-    workedForText:divider?.querySelector('span')?.textContent?.trim(),
-    workedForFlexDirection:divider&&getComputedStyle(divider).flexDirection,
-    workedForLineCount:divider?.querySelectorAll(':scope > div').length,
-    workedForChildren:divider?[...divider.children].map(node=>node.tagName.toLowerCase()):[],
+    workedForText:divider?.querySelector('.worked-label')?.textContent,
+    workedClock:divider?.querySelector('time')?.textContent,
+    expectedClock:new Date(104000).toTimeString().slice(0,5),
+    processCollapsed:divider?.getAttribute('aria-expanded')==='false'&&divider.offsetHeight>0&&
+      [...stream.children].every(node=>node.getClientRects().length===0)&&final.offsetHeight>0&&user.offsetHeight>0,
     dividerBeforeFinal:!!divider&&!!final&&Boolean(divider.compareDocumentPosition(final)&Node.DOCUMENT_POSITION_FOLLOWING),
     citation:(()=>{const link=message?.querySelector('.file-citation');return link?{text:link.textContent,href:link.getAttribute('href'),path:link.dataset.fileReference,lineStart:link.dataset.fileLineStart,lineEnd:link.dataset.fileLineEnd,title:link.title}:null})(),
     externalLink:(()=>{const link=[...message?.querySelectorAll('a')||[]].find(link=>link.href==='https://example.com/guide');return link?{target:link.target,rel:link.rel}:null})(),
@@ -109,6 +112,16 @@ result.citationClick=await page.evaluate(()=>new Promise(resolve=>{
 await page.locator('#filePreview').waitFor();
 await page.keyboard.press('Escape');
 await page.locator('#filePreview').waitFor({state:'hidden'});
+const processToggle=page.locator('[data-turn-id="native-turn"] [data-worked-for-divider]');
+await processToggle.click();
+result.completedToolIcon=await page.evaluate(()=>{
+  const icon=document.querySelector('[data-item-id="native-read"] .activity-motion');
+  const svg=icon.querySelector('svg').getBoundingClientRect(),style=getComputedStyle(icon);
+  return {paths:icon.querySelectorAll('path').length,hasCheckPath:icon.innerHTML.includes('M20 6 9 17l-5-5'),
+    width:style.width,height:style.height,svgWidth:svg.width,svgHeight:svg.height};
+});
+if(!await page.locator('[data-item-id="native-read"]').isVisible()||!await page.locator('.assistant-commentary').first().isVisible())
+  throw new Error('The process toggle should restore commentary and tools');
 await page.click('.activity-group:not(.single) .activity-summary');
 result.groupExpansion=await page.evaluate(()=>({
   itemsVisible:getComputedStyle(document.querySelector('.activity-group:not(.single) .activity-items')).display!=='none',
@@ -167,7 +180,12 @@ if(result.externalLink?.target!=='_blank'||!result.externalLink.rel.includes('no
 if(result.protocol.finalCount!==1||result.protocol.text.replace(/\s+/g,' ')!=='Artifact ready. 旅行 计划.xlsx'||result.protocol.memoryVisible||result.protocol.link?.text!=='旅行 计划.xlsx'||result.protocol.link?.path!=='/tmp/旅行 计划.xlsx'||result.protocol.link?.download!=='旅行 计划.xlsx'||!result.protocol.link?.href.startsWith('/api/files/download?'))throw new Error(`Codex artifact citations and rollout aliases must render once without internal metadata: ${JSON.stringify(result.protocol)}`);
 if(result.citationClick?.hash!==''||JSON.stringify(result.citationClick.detail)!==JSON.stringify({path:'/tmp/example.ts',lineStart:12,lineEnd:14}))throw new Error(`File citation must preserve the conversation route and dispatch its reference: ${JSON.stringify(result.citationClick)}`);
 if(result.workedForText!=='Worked for 4s'||!result.dividerBeforeFinal)throw new Error(`Unexpected worked-for divider: ${result.workedForText}`);
-if(result.workedForFlexDirection!=='column'||result.workedForLineCount!==1||JSON.stringify(result.workedForChildren)!==JSON.stringify(['span','div']))throw new Error(`Worked-for unit must render label then one rule; got ${result.workedForFlexDirection}/${result.workedForLineCount}/${JSON.stringify(result.workedForChildren)}`);
+if(!result.processCollapsed||result.workedClock!==result.expectedClock)
+  throw new Error('Completed work should collapse behind a local completion time');
+await processToggle.press('Enter');
+if(await page.locator('.command-shell').isVisible())throw new Error('Collapsing the turn should hide open command output');
+await processToggle.press('Enter');
+if(!await page.locator('.command-shell').isVisible())throw new Error('Reopening the turn should retain the inner expansion');
 const type=result.markdownTypography;
 if(type.paragraph.marginTop!=='0px'||type.paragraph.marginBottom!=='11px')throw new Error(`Unexpected paragraph rhythm: ${JSON.stringify(type.paragraph)}`);
 if(type.h1.fontSize!=='24px'||type.h1.lineHeight!=='30px'||type.h1.marginTop!=='0px'||type.h1.marginBottom!=='10px')throw new Error(`Unexpected H1 typography: ${JSON.stringify(type.h1)}`);

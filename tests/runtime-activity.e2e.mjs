@@ -36,11 +36,19 @@ await page.evaluate(()=>{
   sync([opening,before,after,final]);
   const stream=document.querySelector('[data-turn-id="late-turn"] .turn-event-stream');
   const original=stream.lastElementChild;
+  const toggle=stream.closest('[data-turn-id]').querySelector('[data-worked-for-divider]');
+  if(toggle.hidden || original.getClientRects().length)throw new Error('Commentary-only work should collapse on completion');
+  toggle.click();
   const history=new MutationObserver(()=>{});
   history.observe(document.querySelector('[data-turn-id="runtime-turn"]'),{childList:true,subtree:true});
   sync([opening,before,steer,after,final]);
   if([...stream.children].map(el=>el.textContent.trim()).join('|')!=='Before|Change direction|After'||stream.lastElementChild!==original)
     throw new Error('A late message should keep its position between existing commentary');
+  if(!original.getClientRects().length||toggle.getAttribute('aria-expanded')!=='true')
+    throw new Error('Polling must not close an expanded process');
+  toggle.click();
+  if(original.getClientRects().length || !stream.querySelector('.user-turn').getClientRects().length)
+    throw new Error('A collapsed process should keep user follow-ups visible');
   const updates=new MutationObserver(()=>{});
   updates.observe(stream,{childList:true});
   sync([opening,before,steer,after,final]);
@@ -62,6 +70,8 @@ await page.evaluate(()=>{
   snapshot([reads[0],reads[1],{...before,id:'separate'},reads[2],{...reads[3],status:'failed',exitCode:1}]);
   if(!explore.querySelector('[data-item-id="rd"].error:not([hidden])')||!explore.lastElementChild.querySelector('.activity-summary-failed').textContent.includes('1 failed'))
     throw new Error('Failed commands must stay identifiable in a collapsed group');
+  if(!explore.closest('[data-turn-id]').querySelector('[data-worked-for-divider]').hidden)
+    throw new Error('Without a final answer the process must remain visible');
   const cmd=id=>({id,type:'commandExecution',command:id,status:'completed',aggregatedOutput:id,exitCode:0});
   const live = (method,item) => api.notify('item/'+method,{turnId:'live-group',item});
   const empty = id => ({id,type:'reasoning',summary:[],content:[]});
@@ -264,6 +274,33 @@ await page.evaluate(()=>{
 });
 await page.waitForFunction(()=>{const root=document.querySelector('#conversation');return root.scrollHeight-root.scrollTop-root.clientHeight<2});
 const openedThreadScrollGap=await page.evaluate(()=>{const root=document.querySelector('#conversation');return root.scrollHeight-root.scrollTop-root.clientHeight});
+
+await page.evaluate(()=>{
+  const api=globalThis.__codexWebuiDebug,turnId='working-progress';
+  const title=()=>document.querySelector('.turn-working .working-title')?.textContent;
+  const delta=text=>api.notify('item/reasoning/summaryTextDelta',{turnId,itemId:'heading',summaryIndex:0,delta:text});
+  api.notify('turn/started',{turn:{id:turnId,startedAtMs:Date.now()-275000}});
+  if(title()!=='Working'||document.querySelector('.turn-working time')?.textContent!=='4m 35s')
+    throw new Error('The working clock should use the original start time');
+  api.notify('item/started',{turnId,item:{id:'check',type:'commandExecution',command:'bun test'}});
+  if(!title().includes('bun test'))throw new Error('Missing tool fallback');
+  api.notify('turn/plan/updated',{turnId,plan:[{step:'Run checks',status:'inProgress'}]});
+  delta('**Checking');
+  if(title()!=='Run checks')throw new Error('Incomplete heading displaced the active plan');
+  delta(' changes**\n\nDetails');
+  api.notify('item/completed',{turnId,item:{id:'heading',type:'reasoning',summary:[]}});
+  api.notify('item/completed',{turnId,item:{id:'blank',type:'reasoning',summary:[]}});
+  api.notify('item/started',{turnId,item:{id:'more',type:'commandExecution',command:'bun run check'}});
+  if(title()!=='Checking changes')throw new Error('The last public heading should survive tools and empty items');
+  api.syncTurnSnapshot({id:turnId,status:'interrupted',items:[]});
+  if(document.querySelector('.turn-working'))throw new Error('The status must stop with its turn');
+  const other={id:'fresh',status:'inProgress',items:[{id:'first',type:'reasoning',content:['**Not a status**']}]};
+  api.syncTurnSnapshot(other);
+  if(title()!=='Working')throw new Error('Other turns and non-summary content must not provide the title');
+  api.syncTurnSnapshot({...other,items:[{id:'second',type:'reasoning',summary:['**Recovered heading**']}]});
+  if(title()!=='Recovered heading')throw new Error('Missing snapshot heading');
+  api.syncTurnSnapshot({...other,status:'completed'});
+});
 
 console.log(JSON.stringify({running,completedLabel,syncing,recovered,openedThreadScrollGap,errors},null,2));
 await browser.close();

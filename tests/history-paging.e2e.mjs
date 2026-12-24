@@ -9,7 +9,7 @@ try {
   const errors = [], calls = [];
   page.on('pageerror', error => errors.push(error.message));
   const turn = (n, panels = false) => ({
-    id: 'turn-' + n, status: 'completed',
+    id: 'turn-' + n, status: 'completed', durationMs:298961, completedAt: Math.floor(new Date(2026,0,1,14,38).getTime()/1000),
     items: [
       { id: 'user-' + n, type: 'userMessage', content: [{ type: 'text', text: 'Question ' + n }] },
       ...(panels && n === 2 ? [
@@ -85,6 +85,11 @@ try {
     return root.scrollHeight - root.clientHeight - root.scrollTop;
   });
   assert(Math.abs(lateGap)<2, 'Opening left a gap after a late layout change');
+  const processToggle=page.locator('[data-turn-id="turn-12"] [data-worked-for-divider]');
+  assert.equal(await processToggle.locator('.worked-label').textContent(),'Worked for 4m 58s');
+  assert.equal(await processToggle.locator('time').textContent(),'14:38');
+  assert.equal(await page.locator('[data-item-id="change-12"]').isVisible(),false);
+  assert.equal(await page.locator('[data-turn-id="turn-11"] [data-worked-for-divider]').isVisible(),false);
   const beforeRepeat = calls.length;
   const repeat = await root.evaluate(async root => {
     const frame = () => new Promise(resolve=>requestAnimationFrame(resolve));

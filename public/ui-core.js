@@ -1,5 +1,19 @@
 export const DEFAULT_TURN_PAGE_SIZE = 5;
 
+// Only use explicit headings from the public summary. A partial bold marker
+// in a streaming delta must not replace the last complete heading.
+export function workingHeading(summary) {
+  const parts = Array.isArray(summary) ? summary : [summary];
+  for (let i = parts.length - 1; i >= 0; i--) {
+    if (typeof parts[i] !== "string") continue;
+    const headings = parts[i].matchAll(/^[ \t]*(?:\*\*([^*\r\n]{1,160})\*\*|#{1,6}[ \t]+([^\r\n]{1,160}))[ \t]*$/gm);
+    let last = "";
+    for (const match of headings) last = (match[1] || match[2]).trim() || last;
+    if (last) return last;
+  }
+  return "";
+}
+
 export function formatMessageTime(date, now, yesterdayLabel) {
   const pad = value => String(value).padStart(2, "0");
   const year = date.getFullYear();

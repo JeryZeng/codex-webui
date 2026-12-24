@@ -48,12 +48,16 @@ body.side-panel-open{--changes-w:340px}body.review-split-open.side-panel-open{--
 .mobile-device{--sidebar-w:0px;--changes-w:0px}.mobile-device .app-shell{grid-template-columns:var(--sidebar-w) minmax(0,1fr);grid-template-rows:46px minmax(0,1fr) var(--bottom-panel-h)}.mobile-device .topbar{grid-template-columns:var(--sidebar-w) minmax(0,1fr) auto}.mobile-device .thread-heading{grid-column:2;padding-left:14px;min-width:0}.mobile-device .top-actions{grid-column:3;padding:0 6px}.mobile-device .conversation-shell{grid-column:2;grid-row:2}.mobile-device .bottom-panel{grid-column:2}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}.loading-shimmer{animation:none;-webkit-text-fill-color:currentColor;background:none}.approval-card.entering{animation:none}}
 
-/* Native Codex conversation timeline: tool activity → worked-for divider → final answer. */
+/* A completed turn can disclose its process without hiding the final answer. */
 :root{--codex-chat-font-size:13px;--codex-chat-code-font-size:12px;--conversation-item-gap:16px;--conversation-grouped-item-gap:4px}
 .turn{margin-bottom:var(--conversation-item-gap)}
 .native-turn-timeline.assistant-turn{display:flex;max-width:760px;flex-direction:column;gap:0}
 .native-turn-timeline>.assistant-body{min-width:0}
 .turn-working{display:flex;align-items:center;gap:8px;color:var(--app-text-secondary);font-size:12px}
+.turn-working .working-title{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.turn-working time{flex:none;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--app-text-tertiary)}
+.turn-working time::before{content:"("}
+.turn-working time::after{content:")"}
 .native-turn-timeline:has(.turn-event-stream > *,.turn-final-slot > *)>.turn-working{margin-top:8px}
 .turn-working-spinner{width:14px;height:14px;border:2px solid var(--app-border);border-top-color:currentColor;border-radius:50%;animation:turn-working-spin .8s linear infinite}
 @keyframes turn-working-spin{to{transform:rotate(360deg)}}
@@ -116,10 +120,16 @@ body.side-panel-open{--changes-w:340px}body.review-split-open.side-panel-open{--
 .activity-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--codex-chat-font-size)/20px var(--ui);color:inherit}
 .activity-detail{font:inherit;color:inherit}
 .activity-output{margin:4px 0 6px 24px;padding:8px 10px;font:var(--codex-chat-code-font-size)/18px var(--mono)}
-.worked-for-divider{display:flex;min-width:0;flex-direction:column;align-items:stretch;gap:8px;padding:var(--conversation-item-gap) 0;color:var(--app-text-secondary);font-size:var(--codex-chat-font-size);line-height:20px}
-.worked-for-divider[hidden]{display:none}
-.worked-for-divider>div{width:100%;border-top:1px solid var(--app-border-default)}
-.worked-for-divider>span{white-space:nowrap}
+.worked-for-divider{display:flex;align-items:center;min-width:0;min-height:32px;gap:6px;padding:4px 0;margin-bottom:4px;color:var(--app-link);font:600 var(--codex-chat-font-size)/20px var(--ui);font-variant-numeric:tabular-nums;text-align:left}
+.worked-for-divider[hidden],.worked-for-divider time[hidden]{display:none}
+.worked-for-divider .activity-chevron,.worked-for-divider .activity-chevron svg{width:14px;min-width:14px;height:14px}
+.worked-for-divider time{white-space:nowrap}
+.worked-for-divider time::before{content:"•";margin-right:6px}
+.worked-for-divider[aria-expanded=true] .activity-chevron{transform:rotate(90deg)}
+.worked-for-divider[aria-expanded=true]:not([hidden]) + .assistant-body{margin-bottom:var(--conversation-item-gap)}
+/* Keep user follow-ups and generated images visible in either state. */
+.worked-for-divider[aria-expanded=false]:not([hidden]) + .assistant-body .turn-event-stream > :is(.activity-group,.assistant-commentary){display:none}
+.worked-for-divider[aria-expanded=false]:not([hidden]) + .assistant-body:has(.turn-event-stream > :is(.user-turn,.assistant-generated-image)){margin-bottom:var(--conversation-item-gap)}
 
 /* Codex Desktop 26.707 shell tokens and panel layout. */
 :root{
