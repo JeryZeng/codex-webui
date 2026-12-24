@@ -9,6 +9,7 @@
 | `/new` | 在当前项目打开新对话，恢复该项目的新对话草稿。原对话的任务和队列继续运行。 |
 | `/resume` | 打开侧栏搜索，选择历史对话。 |
 | `/model`、`/reasoning` | 打开模型和思考强度菜单。 |
+| `/fast` | 与输入框下方的闪电按钮同步切换快速模式。蓝色表示已开启，会增加额度消耗。仅支持 Fast 的模型可用。 |
 | `/plan` | 切换规划模式。等当前任务结束后切换，下一次直接发起任务时生效。 |
 | `/permissions` | 打开权限选择菜单。 |
 | `/mention` | 在输入框填入 `@`，继续输入文件名。 |
@@ -19,6 +20,8 @@
 | `/config` | 打开 WebUI 设置。 |
 | `/project` | 选择新对话使用的项目。 |
 | `/init` | 填入生成或更新 AGENTS.md 的请求，确认后再发送。 |
+
+Fast 默认关闭，按模型保存在本机。发送时应用所选速度，已在运行的任务和插话不受影响。Codex 对同一对话的待执行消息共用速度设置，以最后一次入队时的选择为准。
 
 以下指令在打开已有对话后出现。
 
@@ -34,10 +37,10 @@
 
 ## 与终端菜单的差异
 
-对照 Codex CLI 0.180.0 一次实际会话的 55 个菜单项，WebUI 实现了其中 19 个同名入口，另有 `/project` 和 `/reasoning` 两个快捷入口。不同账号和配置的终端菜单可能不同。WebUI 不会把指令转交给终端模拟按键，也不支持终端的全部参数。
+对照 Codex CLI 0.180.0 一次实际会话的 55 个菜单项，WebUI 实现了其中 20 个同名入口，另有 `/project` 和 `/reasoning` 两个快捷入口。不同账号和配置的终端菜单可能不同。WebUI 不会把指令转交给终端模拟按键，也不支持终端的全部参数。
 
 这次对照中，以下指令尚无 WebUI 斜杠入口。
 
 - 会话和任务相关的 `/agents`、`/side`、`/review`、`/archive`、`/delete`、`/worktree`、`/recap`、`/goal`、`/persistent`、`/export`、`/cd`、`/approve`。
-- 模型、账号和集成相关的 `/fast`、`/usage`、`/presets`、`/daybreak`、`/ide`、`/experimental`、`/memories`、`/import`、`/hooks`、`/voice`、`/plugins`、`/logout`。
+- 模型、账号和集成相关的 `/usage`、`/presets`、`/daybreak`、`/ide`、`/experimental`、`/memories`、`/import`、`/hooks`、`/voice`、`/plugins`、`/logout`。
 - 终端界面和运行环境相关的 `/keymap`、`/vim`、`/raw`、`/tui`、`/daemon`、`/rc`、`/warnings`、`/title`、`/statusline`、`/theme`、`/pets`、`/exit`。

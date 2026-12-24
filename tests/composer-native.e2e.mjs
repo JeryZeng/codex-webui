@@ -97,7 +97,7 @@ const mobileModel=await page.evaluate(()=>{
 console.log(JSON.stringify({home,contextUsage,modelFilter,modelMain,effortSelection,modelSubmenu,maxEfforts,ultraEfforts,mobileModel,errors},null,2));
 await browser.close();
 
-const expected=['add','project','approval','model','dictation','send'];
+const expected=['add','project','approval','model','fast','dictation','send'];
 if(errors.length
   ||!/^What can I help with in .+\?$/.test(home.heading||'')
   ||home.placeholder!=='Do anything'

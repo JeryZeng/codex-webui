@@ -100,6 +100,35 @@ test("a newly busy daemon queues input and associates only its eventual turn", a
   router.close();
 });
 
+test("queued speed updates the local or newly busy remote owner before enqueueing", async () => {
+  const {router,state}=fixture();
+  const sent: any[]=[];
+  try {
+    state.local=(method,params)=>{sent.push([method,params]);return {}};
+    await router.request("thread/queue/add",{...input,serviceTier:null});
+    expect(sent).toEqual([
+      ["thread/settings/update",{threadId:"t",serviceTier:null}],
+      ["thread/queue/add",input],
+    ]);
+    sent.length=0;
+    state.local=locked;
+    await router.request("thread/resume",resume);
+    state.busy=true;
+    state.handler=(method,params)=>{
+      if (method==="thread/read")return;
+      sent.push([method,params]);
+      return {};
+    };
+    await router.request("turn/start",{...input,serviceTier:"priority"});
+    expect(sent).toEqual([
+      ["thread/settings/update",{threadId:"t",serviceTier:"priority"}],
+      ["thread/queue/add",input],
+    ]);
+    state.handler=method=>{throw new Error(method)};
+    await expect(router.request("thread/queue/add",{...input,serviceTier:null})).rejects.toThrow("thread/settings/update");
+  } finally {router.close()}
+});
+
 test("reconnect restores subscriptions and missed completions without replaying writes", async () => {
   const { router, daemon, state, notifications, calls } = fixture();
   await router.request("thread/resume", resume);

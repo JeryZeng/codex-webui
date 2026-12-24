@@ -239,7 +239,31 @@ function renderModels(){
   updateEfforts(selection.effort);syncModelLabel();renderModelMenuMain();
 }
 function chooseModel(model,keepOpen=false){const previous=$('#effortSelect').value;state.selectedModel=model;localStorage.setItem('codex-webui-model',model);updateEfforts(previous);syncModelLabel();if(keepOpen)renderModelMenuMain();else closeModelMenu();toast(`Model: ${modelDisplay(selectedModel())}`)}
-function syncModelLabel(){const model=selectedModel();$('#modelLabel').textContent=modelDisplay(model,true);$('#effortLabel').textContent=reasoningLabel($('#effortSelect').value)}
+function syncModelLabel(){
+  const model=selectedModel();
+  $('#modelLabel').textContent=modelDisplay(model,true);
+  $('#effortLabel').textContent=reasoningLabel($('#effortSelect').value);
+  syncFastButton();
+}
+function supportsFast(model){
+  return model?.serviceTiers?.some(tier=>tier.id==='priority')
+    ?? model?.additionalSpeedTiers?.includes('fast') ?? false;
+}
+const fastKey=()=>`codex-webui-fast:${state.selectedModel}`;
+function syncFastButton(){
+  const button=$('#fastButton'), supported=supportsFast(selectedModel());
+  state.fast=supported && localStorage.getItem(fastKey())==='true';
+  button.disabled=!supported;
+  button.setAttribute('aria-pressed',String(state.fast));
+  button.title=t(!supported?'Fast unavailable for this model':state.fast?'Fast on':'Toggle faster responses with increased usage');
+}
+function toggleFast(){
+  if(!supportsFast(selectedModel())){toast(t('Fast unavailable for this model'));return}
+  localStorage.setItem(fastKey(),String(!state.fast));
+  syncFastButton();
+  toast(t(state.fast?'Fast on for future messages · Increased usage':'Fast off for future messages'));
+}
+$('#fastButton').onclick=toggleFast;
 function updateEfforts(preferred){
   const model=selectedModel(),effort=$('#effortSelect');effort.innerHTML='';
   const supported=model?.supportedReasoningEfforts||[{reasoningEffort:'medium'}],values=supported.map(item=>item.reasoningEffort).filter(Boolean),saved=localStorage.getItem(`codex-webui-effort:${state.selectedModel}`),selected=[saved,preferred,model?.defaultReasoningEffort,values[0],'medium'].find(value=>values.includes(value))||'medium';
@@ -1569,6 +1593,7 @@ async function runComposerCommand(item) {
   drafts.save();
   resizePrompt();
   if(id==='new'){startNewTask();return}
+  if(id==='fast'){toggleFast();input.focus();return}
   if(id==='mention' || id==='init'){
     input.value=id==='mention'?'@':t('Inspect this project and create or update AGENTS.md with instructions for Codex.');
     input.focus();
@@ -1599,6 +1624,7 @@ async function runComposerCommand(item) {
         commandDialog(item.title,[
           threadId, currentComposerCwd(), modelDisplay(selectedModel())+' · '+$('#effortLabel').textContent,
           t(selectedPermission().label), state.planMode?t('Plan mode'):null,
+          supportsFast(selectedModel())?t(state.fast?'Fast on':'Fast off'):null,
           $('#contextUsage').dataset.tooltip, ...limits,
         ].filter(Boolean).join('\n'));
         break;
@@ -1891,6 +1917,8 @@ async function submitPrompt(event) {
     return;
   }
   if (empty) return;
+  // Keep the selected model and speed together across asynchronous start/resume.
+  const model=state.selectedModel, effort=$('#effortSelect').value, serviceTier=state.fast?'priority':null;
   readingHistory = false;
   if (!state.active) resetActiveThreadSync();
   const draft = drafts.submitting(), mentions = state.composerMentions;
@@ -1905,7 +1933,7 @@ async function submitPrompt(event) {
   try {
     if (!state.active) {
       const startingProjectless = state.projectless, cwd = $('#projectPath').textContent.replace(/^~/, state.config.home);
-      const res = await rpc('thread/start', {cwd, model:state.selectedModel, ...permissionThreadPolicy(), sessionStartSource:'startup'});
+      const res = await rpc('thread/start', {cwd, model, serviceTier, ...permissionThreadPolicy(), sessionStartSource:'startup'});
       if (originChanged()) return;
       state.active = addStartedThread({...res.thread, projectless:startingProjectless});
       if(state.planMode)planOverrides.set(state.active.id,true);
@@ -1921,7 +1949,7 @@ async function submitPrompt(event) {
     }
     if (originThreadId && (turnId || activeTurnId() || state.active.status?.type === 'active')) {
       // The app server also drains the queue if the turn finishes during this request.
-      const params = {threadId:originThreadId, clientUserMessageId, input:parts};
+      const params = {threadId:originThreadId, clientUserMessageId, input:parts, serviceTier};
       try { await rpc('thread/queue/add', params); }
       catch (error) {
         if (originChanged() || bridgeErrorCode(error) !== THREAD_NOT_FOUND) throw error;
@@ -1938,9 +1966,9 @@ async function submitPrompt(event) {
     }
     optimisticId = 'local-' + clientUserMessageId;
     upsertItem({id:optimisticId, type:'userMessage', content:parts, startedAtMs:Date.now()}, 'optimistic');
-    const sent = await rpc('turn/start', {threadId:state.active.id, clientUserMessageId, input:parts, model:state.selectedModel,
-      effort:$('#effortSelect').value, cwd:state.active.cwd, ...permissionTurnPolicy(state.active.cwd),
-      ...(planOverrides.has(state.active.id) ? {collaborationMode:collaborationSettings(state.planMode,state.selectedModel,$('#effortSelect').value)} : {})});
+    const sent = await rpc('turn/start', {threadId:state.active.id, clientUserMessageId, input:parts, model, serviceTier,
+      effort, cwd:state.active.cwd, ...permissionTurnPolicy(state.active.cwd),
+      ...(planOverrides.has(state.active.id) ? {collaborationMode:collaborationSettings(state.planMode,model,effort)} : {})});
     draft.accepted();
     if (sent?.queuedSubmission && !originChanged()) {
       state.items.get(optimisticId)?.remove();

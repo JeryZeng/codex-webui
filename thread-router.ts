@@ -3,6 +3,18 @@ import { bridgeErrorCode, THREAD_ACTIVE_WRITER, THREAD_NOT_FOUND } from "./publi
 import type { DaemonClient } from "./daemon-client";
 
 type Rpc = (method: string, params: any) => Promise<any>;
+
+// The native queue has no per-item tier. Set the owner's future-turn
+// preference before enqueueing, without changing the running turn.
+async function enqueue(request: Rpc, params: any) {
+  const { serviceTier, ...submission } = params;
+  if (serviceTier !== undefined) {
+    if (serviceTier !== null && serviceTier !== "priority") throw new Error("Invalid queue speed");
+    await request("thread/settings/update", { threadId: params.threadId, serviceTier });
+  }
+  return request("thread/queue/add", submission);
+}
+
 type Daemon = Pick<DaemonClient, "request" | "onMessage" | "onDisconnect" | "close">;
 type Route = {
   status?: { type: string };
@@ -210,14 +222,16 @@ export class ThreadRouter {
       const clientUserMessageId = params.clientUserMessageId || randomUUID();
       if (method === "turn/start" && route.status?.type === "active") {
         method = "thread/queue/add";
-        params = { threadId: params.threadId, input: params.input };
+        params = { threadId: params.threadId, input: params.input, serviceTier: params.serviceTier };
       }
       params = { ...params, clientUserMessageId };
       clearTimeout(route.idle);
       route.messages.add(clientUserMessageId);
     }
     try {
-      const result = await this.daemon.request(method, params);
+      const result = method === "thread/queue/add"
+        ? await enqueue((method, params) => this.daemon.request(method, params), params)
+        : await this.daemon.request(method, params);
       if (method === "turn/start" && result.turn?.id && route.messages.delete(params.clientUserMessageId))
         route.turns.add(result.turn.id);
       if (method === "thread/read") route.status = result.thread.status;
@@ -249,7 +263,10 @@ export class ThreadRouter {
         if (this.routes.get(id) === route) return this.remote(route, method, params);
       }
       if (submitting) {
-        try { return await this.local(method, params); }
+        try {
+          if (method === "thread/queue/add") return await enqueue(this.local, params);
+          return await this.local(method, params);
+        }
         catch (error) {
           if (![THREAD_NOT_FOUND, THREAD_ACTIVE_WRITER].includes(bridgeErrorCode(error))) throw error;
           await this.resume({ threadId: id, excludeTurns: true });
@@ -258,7 +275,7 @@ export class ThreadRouter {
         }
       }
     }
-    const result = await this.local(method, params);
+    const result = method === "thread/queue/add" ? await enqueue(this.local, params) : await this.local(method, params);
     if (method === "thread/list") {
       for (const thread of result.data || []) {
         const route = this.routes.get(thread.id);

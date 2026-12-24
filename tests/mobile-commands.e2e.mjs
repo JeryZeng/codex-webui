@@ -30,7 +30,10 @@ try {
         'host/skills':{skills:[{name:'test-skill',description:'Local skill'}]},
         'thread/backgroundTerminals/list':{data:[{processId:'session',command:'example process'}]},
         'host/mcp/status':{servers:[{name:'demo',status:'connected',tools:['testTool']}]},
-        'model/list':{data:[{model:'gpt-example',displayName:'Example',isDefault:true}]},
+        'model/list':{data:[
+          {model:'gpt-example',displayName:'Example',isDefault:true,serviceTiers:[{id:'priority',name:'Fast'}]},
+          {model:'other',displayName:'Other',serviceTiers:[{id:'ultrafast',name:'Ultrafast'}]},
+        ]},
         'turn/start':{turn:{id:'test'}},
       };
       if(['thread/start','turn/start','thread/queue/add','turn/steer','turn/interrupt','thread/name/set','thread/compact/start','host/thread/fork'].includes(method))actions.push({method,params});
@@ -44,6 +47,27 @@ try {
   const choose=id=>page.locator('[data-autocomplete-id="'+id+'"]').tap();
   const open=()=>page.evaluate(()=>window.__codexWebuiDebug.openThread('old'));
   await open();
+  const fast=page.locator('#fastButton');
+  const waitFast=enabled=>page.waitForSelector('#fastButton:enabled[aria-pressed="'+enabled+'"]');
+  await waitFast(false);
+  await prompt.fill('draft');
+  await fast.tap();
+  await waitFast(true);
+  assert.equal(await prompt.inputValue(),'draft');
+  await prompt.fill('');
+  await page.reload();
+  await waitFast(true);
+  await open();
+  for(const model of ['other','gpt-example']){
+    await page.tap('#modelButton');
+    await page.tap('#modelSubmenuButton');
+    await page.tap('.model-option[data-model="'+model+'"]');
+    await page.waitForSelector(model==='other'?'#fastButton:disabled[aria-pressed=false]':'#fastButton:enabled[aria-pressed=true]');
+  }
+  await prompt.fill('/fast');
+  await choose('fast');
+  await waitFast(false);
+  assert.deepEqual(actions,[]);
   for(const value of ['/','／','/new','／new','/new ']){
     await prompt.fill(value);
     await page.waitForSelector('[data-autocomplete-id="new"]');
@@ -131,6 +155,17 @@ try {
   await page.waitForSelector('#conversation .user-message');
   assert.deepEqual(actions.map(call=>call.method),['thread/name/set','thread/compact/start','host/thread/fork','turn/start']);
   assert.equal(actions.at(-1).params.collaborationMode.mode,'plan');
+  assert.equal(actions.at(-1).params.serviceTier,null);
+  await page.evaluate(()=>window.__codexWebuiDebug.notify('turn/started',{threadId:'fork',turn:{id:'test'}}));
+  await prompt.fill('/fast');
+  await page.tap('#sendButton');
+  await waitFast(true);
+  await prompt.fill('queue with fast');
+  await page.tap('#sendButton');
+  await page.waitForFunction(()=>document.querySelector('#prompt').value==='');
+  assert.equal(actions.at(-1).method,'thread/queue/add');
+  assert.equal(actions.at(-1).params.serviceTier,'priority');
+  assert.equal(actions.filter(x=>x.method==='thread/queue/add').length,1);
   assert.deepEqual(errors,[]);
   console.log('PASS',engine.name(),'mobile slash commands, new chat during active turn and plan submission');
 }finally{await browser.close()}

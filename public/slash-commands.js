@@ -4,6 +4,7 @@ const catalog = [
   ['resume', 'Search chats', 'Resume a saved chat', 'search'],
   ['subagents', 'Subagents', 'Switch between the main chat and its subagents', 'messageSquare', true],
   ['model', 'Model', 'Choose model and reasoning effort', 'wrench'],
+  ['fast', 'Fast mode', 'Toggle faster responses with increased usage', 'zap'],
   ['plan', 'Plan mode', 'Toggle plan mode', 'list'],
   ['permissions', 'Permissions', 'Choose what Codex can do', 'shield'],
   ['mention', 'Mention a file', 'Search the current project', 'file'],
