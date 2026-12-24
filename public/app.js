@@ -3,6 +3,7 @@ import { imageButton, isImageFile, maxImageBytes, readImage, userInputParts } fr
 import { completionSound } from './completion-sound.js';
 import { composerDrafts } from './composer-drafts.js';
 import { paintMessage, resetQuote } from './selection-quote.js';
+import { installPanelResize } from './mobile-panel.js';
 import { installSidebarSwipe } from './sidebar-swipe.js';
 import { messageQueue } from './message-queue.js';
 import { questionForm, asyncQuestions, parseQuestionReply, renderQuestionReply, formatQuestionReply } from "./question-form.js";
@@ -2428,6 +2429,7 @@ function installAdaptiveLayout(){
   if(!window.codexMobileAdaptive||!document.documentElement.classList.contains('mobile-device'))return;
   document.documentElement.classList.add('mobile-adaptive');
   const wide=matchMedia('(min-width: 680px)');
+  installPanelResize(wide);
   const sync=()=>{
     document.documentElement.classList.toggle('mobile-wide',wide.matches);
     document.body.classList.remove('mobile-sidebar-open');

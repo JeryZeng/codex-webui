@@ -1017,6 +1017,22 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
   display:block;visibility:visible;opacity:var(--swipe-opacity);transition:none;pointer-events:none;
 }
 
+#resizeSidePanel{display:none}
+@media(max-width:1200px){
+  .mobile-adaptive #sidePanel{
+    --panel-default:min(82vw,340px);
+    left:auto;
+    width:min(94vw,max(280px,var(--panel-size,var(--panel-default))));
+  }
+  .mobile-adaptive.mobile-wide #sidePanel{--panel-default:clamp(300px,40vw,420px)}
+  .mobile-adaptive #resizeSidePanel{
+    display:grid;place-items:center;flex:0 0 40px;height:40px;margin-left:-10px;
+    touch-action:none;cursor:ew-resize;user-select:none;-webkit-user-select:none;
+    -webkit-touch-callout:none;color:var(--app-text-secondary);
+  }
+  .mobile-adaptive #resizeSidePanel:active{color:var(--app-link)}
+}
+
 /* Keep the same thread list mounted as a fixed column on wide app windows. */
 html.mobile-device.mobile-wide{--sidebar-w:clamp(210px,29vw,260px)}
 .mobile-device.mobile-wide .topbar{grid-template-columns:var(--sidebar-w) minmax(0,1fr) auto}

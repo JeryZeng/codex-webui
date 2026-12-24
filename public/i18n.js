@@ -312,6 +312,7 @@ Object.assign(ZH_CN, {
   "Embedded browser page": "嵌入式浏览器页面",
   "Bottom panel": "底部面板",
   "Close bottom panel": "关闭底部面板",
+  "Drag to resize, tap to reset": "左右拖动调整宽度，轻点恢复默认",
   "Close panel": "关闭面板",
   "Close summary": "关闭摘要",
   "Open side panel tab": "打开右侧面板标签页",

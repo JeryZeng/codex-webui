@@ -135,5 +135,13 @@ test("request alerts respect device settings, redact private questions and route
     await service.completed({threadId:"thread",turn:{id:"new",status:"completed"}}, "Project", "final message");
     expect(alerts[6].aps.alert.body).not.toContain("final");
     expect(alerts[7].aps.alert.body).toContain("final message");
+    expect(register("c", {showTitle:true, showContent:true})).toBe(204);
+    await service.completed({threadId:"thread",turn:{id:"result",status:"completed",items:[
+      { type:"agentMessage", phase:"commentary", text:"Working" },
+      { type:"agentMessage", phase:"final_answer", text:"All tests passed. " + "好".repeat(200) },
+    ]}}, "Mobile layout");
+    const preview = alerts.find(alert => alert.device === "c").aps.alert;
+    expect(preview.title).toBe("Mobile layout");
+    expect(preview.body).toBe("任务已完成\nAll tests passed. " + "好".repeat(122));
   } finally { rmSync(dir, {recursive:true,force:true}); }
 });
