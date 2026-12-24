@@ -53,7 +53,7 @@ export function parseFileReference(href = "") {
   let path = value.replace(/^file:\/\//i, "").replace(/^sandbox:/i, "");
   path = path.replace(/^(?:\\|%5c){1,2}\?(?:\\|%5c)(?=[a-z]:)/i, "");
   if (/^\/?[a-z]:(?:[\\/]|%5c)/i.test(path)) path = path.replace(/\\|%5c/gi, "/");
-  const match = path.match(/^([^?#]+?)(?::(\d+)(?:-(\d+))?)?$/);
+  const match = path.match(/^([^?#]+?)(?:(?::|#L)(\d+)(?:-L?(\d+))?)?$/i);
   if (!match) return null;
   const absoluteOrExplicit = /^(?:\/|~\/|\.{1,2}\/|[A-Za-z]:[\\/])/.test(match[1]);
   if (!absoluteOrExplicit && (/^[a-z][a-z0-9+.-]*:/i.test(match[1]) ||

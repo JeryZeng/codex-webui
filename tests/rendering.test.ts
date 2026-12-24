@@ -55,6 +55,8 @@ describe("assistant Markdown and LaTeX rendering", () => {
     expect(html).toContain('data-file-reference="D:/work/app.ts" data-file-line-start="13"');
     expect(html).toContain('data-image-src="/api/images/local?path=D%3A%2Fwork%2Fa.png&amp;cwd=D%3A%2Fwork"');
     expect(parseFileReference("D:%5cwork%5Cfile%23a.txt")?.path).toBe("D:/work/file%23a.txt");
+    expect(parseFileReference("D:/work/app.ts#L12-L18")).toEqual({path:"D:/work/app.ts",lineStart:12,lineEnd:18});
+    expect(parseFileReference("https://example.org/app.ts#L12")).toBeNull();
     expect(parseFileReference("%5C?%5CD:%5Cwork%5Cfile.txt")?.path).toBe("D:/work/file.txt");
     expect(parseFileReference("https://example.org/D:%5Cwork%5Ca.png")).toBeNull();
   });
