@@ -74,6 +74,24 @@ try {
   await page.evaluate(()=>document.querySelector('#conversation').replaceChildren());
   await page.waitForTimeout(380);
   assert.equal(await page.evaluate(()=>window.menus.length),0);
+  await page.evaluate(() => {
+    document.body.innerHTML = `<button data-image-src=""><img width="36" height="36" src="data:image/png;base64,AAAA"></button>
+      <a data-file-preview="/api/files/download?path=test.html" href="#file-reference">test.html</a>
+      <button data-image-src="/api/images/local?path=test.png">Local</button>`;
+    window.bubbled = 0;
+    document.addEventListener('click', () => window.bubbled++);
+  });
+  await page.tap('img');
+  await page.tap('a');
+  await page.tap('button:last-child');
+  assert.deepEqual(await page.evaluate(() => window.menus.splice(0)), [
+    {kind:'inlineImage',base64:'AAAA'},
+    {kind:'file',url:'https://example.test/api/files/download?path=test.html',start:0,end:0},
+    {kind:'file',url:'https://example.test/api/images/local?path=test.png',start:0,end:0}
+  ]);
+  assert.equal(await page.evaluate(() => window.bubbled),0);
+  await page.evaluate(() => document.querySelector('img').click());
+  assert.equal(await page.evaluate(() => window.menus.length),0);
   assert.deepEqual(errors,[]);
   console.log('PASS',engine.name(),'message taps, menu actions, ignored gestures and navigation');
 } finally {

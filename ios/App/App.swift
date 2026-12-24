@@ -14,7 +14,11 @@ extension UIColor {
 @main
 class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        UNUserNotificationCenter.current().delegate = Push.shared
+        let center = UNUserNotificationCenter.current()
+        center.delegate = Push.shared
+        let open = UNNotificationAction(identifier: PushDestination.action, title: "打开对话", options: [.foreground])
+        center.setNotificationCategories([UNNotificationCategory(identifier: PushDestination.category,
+            actions: [open], intentIdentifiers: [], options: [])])
         return true
     }
 
@@ -47,8 +51,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         let window = UIWindow(windowScene: scene)
         self.window = window
         Push.shared.scene = self
-        if let response = options.notificationResponse, let target = PushDestination(response) {
-            Push.shared.open(target)
+        if let response = options.notificationResponse {
+            Push.shared.receive(response)
         }
         window.tintColor = .codexBlue
         connection.showSettings = { [weak self] in self?.tabs?.selectedIndex = 1 }
@@ -109,7 +113,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     var visibleThread: String? {
-        guard tabs?.selectedIndex == 0, let root = codex.viewControllers.first as? Browser,
+        guard tabs?.presentedViewController == nil, tabs?.selectedIndex == 0, let root = codex.viewControllers.first as? Browser,
               codex.visibleViewController === root, root.ready else { return nil }
         return root.activeThread
     }

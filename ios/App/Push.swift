@@ -14,15 +14,17 @@ struct PushPreferences: Codable {
 }
 
 struct PushDestination: Sendable {
+    static let category = "CODEX_THREAD"
+    static let action = "OPEN_THREAD"
     let id: String
     let fields: [String: String]
 
     init?(_ response: UNNotificationResponse) {
         let request = response.notification.request
         let info = request.content.userInfo
-        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+        guard [UNNotificationDefaultActionIdentifier, Self.action].contains(response.actionIdentifier),
               let thread = info["threadId"] as? String, !thread.isEmpty else { return nil }
-        id = request.identifier
+        id = request.identifier + "-" + String(response.notification.date.timeIntervalSince1970)
         var values = ["threadId": thread]
         for key in ["turnId", "requestKey"] { values[key] = info[key] as? String }
         fields = values
@@ -43,18 +45,40 @@ final class Push: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
         }
     }
     weak var scene: SceneDelegate?
+    @Published private(set) var lastResponse = UserDefaults.standard.string(forKey: "lastNotificationResponse")
     private var lastTap: String?
+    private var tapDate = Date()
+
+    private func record(_ state: String) {
+        let time = tapDate.formatted(date: .abbreviated, time: .standard)
+        lastResponse = "\(time) · \(state)"
+        UserDefaults.standard.set(lastResponse, forKey: "lastNotificationResponse")
+    }
+
+    func receive(_ response: UNNotificationResponse) {
+        guard let target = PushDestination(response) else {
+            tapDate = Date()
+            record("通知缺少对话信息")
+            return
+        }
+        open(target)
+    }
+
     private(set) var destination: PushDestination?
 
     func open(_ target: PushDestination) {
         guard target.id != lastTap else { return }
         lastTap = target.id
+        tapDate = Date()
+        record("已收到点击，等待打开对话")
         destination = target
         scene?.routeNotification()
     }
 
     func handled(_ id: String) {
-        if destination?.id == id { destination = nil }
+        guard destination?.id == id else { return }
+        destination = nil
+        record("已打开对话")
     }
 
     private weak var session: WebSession?
@@ -179,6 +203,6 @@ final class Push: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse) async {
-        if let target = PushDestination(response) { await open(target) }
+        await receive(response)
     }
 }

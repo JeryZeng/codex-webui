@@ -30,7 +30,11 @@ struct RemoteFile {
 }
 
 final class FileViewer: UIViewController, QLPreviewControllerDataSource, UIScrollViewDelegate {
-    private let file: RemoteFile
+    enum Input {
+        case remote(RemoteFile)
+        case inlineImage(String)
+    }
+    private let input: Input
     private let session: WebSession
     private let stage = UIView()
     private let errorView = FailureView()
@@ -46,12 +50,11 @@ final class FileViewer: UIViewController, QLPreviewControllerDataSource, UIScrol
     private var preview: HTMLPreview?
     private var player: AVPlayer?
 
-    init(_ file: RemoteFile, session: WebSession) {
-        self.file = file
+    init(_ input: Input, session: WebSession) {
+        self.input = input
         self.session = session
         super.init(nibName: nil, bundle: nil)
-        hidesBottomBarWhenPushed = true
-        title = file.name
+        if case .remote(let file) = input { title = file.name } else { title = "图片" }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -59,11 +62,6 @@ final class FileViewer: UIViewController, QLPreviewControllerDataSource, UIScrol
     deinit {
         download?.cancel()
         if let temporary { try? FileManager.default.removeItem(at: temporary) }
-    }
-
-    override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated)
-        navigationController?.setNavigationBarHidden(false, animated: animated)
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -74,17 +72,26 @@ final class FileViewer: UIViewController, QLPreviewControllerDataSource, UIScrol
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
+        navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close,
+            primaryAction: UIAction { [weak self] _ in self?.dismiss(animated: true) })
+        let bar = UINavigationBar()
+        bar.setItems([navigationItem], animated: false)
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(bar)
         view.addSubview(stage)
         stage.translatesAutoresizingMaskIntoConstraints = false
         let safe = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
+            bar.topAnchor.constraint(equalTo: safe.topAnchor),
+            bar.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
             stage.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
             stage.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
-            stage.topAnchor.constraint(equalTo: safe.topAnchor),
+            stage.topAnchor.constraint(equalTo: bar.bottomAnchor),
             stage.bottomAnchor.constraint(equalTo: safe.bottomAnchor)
         ])
         loading.color = .codexBlue
-        view.fill(with: errorView)
+        stage.fill(with: errorView)
         view.addSubview(loading)
         loading.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([loading.centerXAnchor.constraint(equalTo: view.centerXAnchor),
@@ -95,23 +102,34 @@ final class FileViewer: UIViewController, QLPreviewControllerDataSource, UIScrol
     private func load() {
         errorView.isHidden = true
         loading.startAnimating()
-        let file = file, session = session
+        let input = input, session = session
         download?.cancel()
         download = Task { [weak self] in
             do {
-                let (url, response) = try await session.http.download(for: session.request(file.url))
-                guard let self, !Task.isCancelled else { return }
-                guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.fileDoesNotExist) }
-                let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                temporary = dir
-                let dest = dir.appendingPathComponent(file.name)
-                try FileManager.default.moveItem(at: url, to: dest)
-                localFile = dest
+                switch input {
+                case .inlineImage(let encoded):
+                    let data = await Task.detached(priority: .userInitiated) { Data(base64Encoded: encoded) }.value
+                    guard let self, !Task.isCancelled else { return }
+                    guard let data, data.count <= 25 * 1024 * 1024, let picture = UIImage(data: data) else {
+                        throw URLError(.cannotDecodeContentData)
+                    }
+                    displayImage(picture)
+                case .remote(let file):
+                    let (url, response) = try await session.http.download(for: session.request(file.url))
+                    guard let self, !Task.isCancelled else { return }
+                    guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.fileDoesNotExist) }
+                    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    temporary = dir
+                    let dest = dir.appendingPathComponent(file.name)
+                    try FileManager.default.moveItem(at: url, to: dest)
+                    localFile = dest
+                    try display(dest, file: file)
+                }
+                guard let self else { return }
                 loading.stopAnimating()
                 navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .action,
                     primaryAction: UIAction { [weak self] _ in self?.share() })
-                try display(dest)
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.loading.stopAnimating()
@@ -121,29 +139,36 @@ final class FileViewer: UIViewController, QLPreviewControllerDataSource, UIScrol
     }
 
     private func share() {
-        guard let localFile else { return }
-        let sheet = UIActivityViewController(activityItems: [localFile], applicationActivities: nil)
+        let item: Any
+        if let localFile { item = localFile }
+        else if let picture = image?.image { item = picture }
+        else { return }
+        let sheet = UIActivityViewController(activityItems: [item], applicationActivities: nil)
         sheet.popoverPresentationController?.barButtonItem = navigationItem.rightBarButtonItem
         present(sheet, animated: true)
     }
 
-    private func display(_ url: URL) throws {
+    private func displayImage(_ picture: UIImage) {
+        let scroll = UIScrollView()
+        scroll.delegate = self
+        scroll.maximumZoomScale = 6
+        let photo = UIImageView(image: picture)
+        photo.contentMode = .scaleAspectFit
+        image = photo
+        stage.fill(with: scroll)
+        imageScroll = scroll
+        scroll.contentInsetAdjustmentBehavior = .never
+        scroll.addSubview(photo)
+        view.setNeedsLayout()
+        let tap = UITapGestureRecognizer(target: self, action: #selector(zoom(_:)))
+        tap.numberOfTapsRequired = 2
+        scroll.addGestureRecognizer(tap)
+    }
+
+    private func display(_ url: URL, file: RemoteFile) throws {
         let type = UTType(filenameExtension: file.ext)
         if type?.conforms(to: .image) == true, let picture = UIImage(contentsOfFile: url.path) {
-            let scroll = UIScrollView()
-            scroll.delegate = self
-            scroll.maximumZoomScale = 6
-            let photo = UIImageView(image: picture)
-            photo.contentMode = .scaleAspectFit
-            image = photo
-            stage.fill(with: scroll)
-            imageScroll = scroll
-            scroll.contentInsetAdjustmentBehavior = .never
-            scroll.addSubview(photo)
-            view.setNeedsLayout()
-            let tap = UITapGestureRecognizer(target: self, action: #selector(zoom(_:)))
-            tap.numberOfTapsRequired = 2
-            scroll.addGestureRecognizer(tap)
+            displayImage(picture)
         } else if type?.conforms(to: .audiovisualContent) == true {
             let video = AVPlayerViewController()
             player = AVPlayer(url: url)
@@ -214,7 +239,7 @@ final class FileViewer: UIViewController, QLPreviewControllerDataSource, UIScrol
         stage.subviews.forEach { $0.removeFromSuperview() }
         preview?.stop()
         preview = nil
-        guard let source else { return }
+        guard let source, case .remote(let file) = input else { return }
         if mode?.selectedSegmentIndex == 0 && file.isHTML {
             let html = HTMLPreview(session: session, file: file, source: source)
             preview = html

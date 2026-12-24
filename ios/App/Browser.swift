@@ -317,6 +317,13 @@ final class Browser: UIViewController, WKUIDelegate, WKNavigationDelegate {
         failure.show(message) { [weak self] in self?.reload() }
     }
 
+    private func presentViewer(_ viewer: FileViewer) {
+        guard navigationController?.topViewController === self, viewIfLoaded?.window != nil,
+              presentedViewController == nil else { return }
+        viewer.modalPresentationStyle = .fullScreen
+        present(viewer, animated: true)
+    }
+
     private func route(_ url: URL) {
         guard navigationController?.topViewController === self, let nav = navigationController else { return }
         if session.owns(url) {
@@ -326,7 +333,7 @@ final class Browser: UIViewController, WKUIDelegate, WKNavigationDelegate {
             }
             guard trusted else { return }
             if let file = RemoteFile(url: url, session: session) {
-                nav.pushViewController(FileViewer(file, session: session), animated: true)
+                presentViewer(FileViewer(.remote(file), session: session))
                 return
             }
             guard url.path == "/settings" || url.path.hasPrefix("/settings/") else { return }
@@ -368,6 +375,7 @@ final class Browser: UIViewController, WKUIDelegate, WKNavigationDelegate {
             if recentAlerts.count > 64 { recentAlerts.removeFirst() }
             let content = UNMutableNotificationContent()
             if let thread = body["threadId"] as? String {
+                content.categoryIdentifier = PushDestination.category
                 content.userInfo = ["threadId": thread, "event": status ?? "completed", "turnId": String(tag.dropFirst("codex-turn-".count))]
             }
             content.title = "Codex Mobile"
@@ -376,10 +384,15 @@ final class Browser: UIViewController, WKUIDelegate, WKNavigationDelegate {
             UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: tag, content: content, trigger: nil))
             return
         }
+        if kind == "inlineImage", home, page.path == "/", let data = body["base64"] as? String,
+           !data.isEmpty, data.utf8.count <= 34_952_536 {
+            presentViewer(FileViewer(.inlineImage(data), session: session))
+            return
+        }
         guard let address = body["url"] as? String, let url = URL(string: address), session.owns(url) else { return }
         if kind == "file", let file = RemoteFile(url: url, session: session,
             start: body["start"] as? Int ?? 0, end: body["end"] as? Int ?? 0) {
-            navigationController?.pushViewController(FileViewer(file, session: session), animated: true)
+            presentViewer(FileViewer(.remote(file), session: session))
         } else if kind == "page" { route(url) }
     }
 

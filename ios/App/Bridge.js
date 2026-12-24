@@ -187,6 +187,16 @@
     const link = event.target.closest('[data-image-src],a[data-file-reference],a[download],a[data-file-preview],a[href]');
     if (!link) return;
     const info = link.dataset;
+    const src = link.hasAttribute('data-image-src') && (info.imageSrc || link.querySelector('img')?.getAttribute('src'));
+    if (src && location.pathname === '/' && src.length <= 34952536 + 64 &&
+        /^data:image\/(?:png|jpe?g|gif|webp|bmp|avif|heic|heif);base64,/i.test(src)) {
+      const base64 = src.slice(src.indexOf(',') + 1);
+      if (!base64 || base64.length > 34952536) return;
+      send({kind:'inlineImage', base64});
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
     const href = info.imageSrc || info.filePreview || link.getAttribute('href');
     if (!href || !URL.canParse(href, location.href)) return;
     const url = new URL(href, location.href);

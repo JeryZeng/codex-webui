@@ -103,6 +103,9 @@ struct Settings: View {
                                 } footer: {
                                     Text(push.message)
                                 }
+                                Section("最近一次通知点击") {
+                                    Text(push.lastResponse ?? "尚未收到点击")
+                                }
                             }.navigationTitle("通知设置").navigationBarTitleDisplayMode(.inline)
                         } label: {
                             HStack {
