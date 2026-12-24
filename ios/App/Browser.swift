@@ -84,8 +84,39 @@ private final class MessageHandler: NSObject, WKScriptMessageHandler, WKScriptMe
 
 // Install the action directly in WebKit's responder chain. Building the menu
 // must not depend on a round trip to a suspended web content process.
-private final class ConversationWebView: WKWebView {
+private final class ConversationWebView: WKWebView, UIEditMenuInteractionDelegate {
     var canQuote: (() -> Bool)?
+    private lazy var quickMenu = UIEditMenuInteraction(delegate: self)
+
+    func presentSelectionMenu(_ body: [String: Any]) {
+        guard canQuote?() == true, let id = body["id"] as? String, id.utf8.count <= 80,
+              let x = body["x"] as? Double, let y = body["y"] as? Double else { return }
+        let anchor = CGPoint(x: x, y: y)
+        guard bounds.contains(anchor) else { return }
+        if quickMenu.view == nil { addInteraction(quickMenu) }
+        quickMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: id as NSString, sourcePoint: anchor))
+    }
+
+    func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
+                             suggestedActions: [UIMenuElement]) -> UIMenu? {
+        guard let id = configuration.identifier as? String, let page = url, canQuote?() == true else { return nil }
+        let quote = UIAction(title: "引用到输入框", image: UIImage(systemName: "text.quote")) { [weak self] _ in
+            guard let self, self.url == page, self.canQuote?() == true else { return }
+            self.callAsyncJavaScript("return window.codexSelection.insert(id)", arguments: ["id": id],
+                                     in: nil, in: .page, completionHandler: nil)
+        }
+        let copy = UIAction(title: "复制", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+            guard let self, self.url == page, self.canQuote?() == true else { return }
+            self.callAsyncJavaScript("return window.codexSelection.takeCopy(id)", arguments: ["id": id],
+                                     in: nil, in: .page) { [weak self] result in
+                guard let self, self.url == page, self.canQuote?() == true,
+                      case .success(let value) = result, let text = value as? String else { return }
+                UIPasteboard.general.string = text
+            }
+        }
+        return UIMenu(children: [quote, copy])
+    }
+
 
     override func buildMenu(with builder: UIMenuBuilder) {
         defer { super.buildMenu(with: builder) }
@@ -315,6 +346,10 @@ final class Browser: UIViewController, WKUIDelegate, WKNavigationDelegate {
         guard trusted, message.frameInfo.isMainFrame, message.webView === web,
               let page = message.frameInfo.request.url, session.owns(page),
               let body = message.body as? [String: Any], let kind = body["kind"] as? String else { return }
+        if home, kind == "selectionMenu", page.path == "/" {
+            web.presentSelectionMenu(body)
+            return
+        }
         if home, kind == "active" || kind == "ready" || kind == "offline" {
             activeThread = body["threadId"] as? String
             if kind == "offline" { cancelRoute() }

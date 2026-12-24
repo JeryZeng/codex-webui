@@ -29,7 +29,14 @@
       const id = this.prepare() ?? pendingQuote?.id;
       return this.insert(id);
     },
-    reset: resetQuote,
+    reset() { resetQuote(); cancelTaps(); },
+    takeCopy(id) {
+      if (pendingQuote?.id !== id || !pendingQuote?.message.isConnected) return null;
+      const text = pendingQuote.text;
+      resetQuote();
+      window.getSelection()?.removeAllRanges();
+      return text;
+    },
     insert(id) {
       if (!pendingQuote || pendingQuote.id !== id) return false;
       const {message, text, prompt} = pendingQuote;
@@ -56,6 +63,107 @@
   });
   document.addEventListener('pointerdown', resetQuote, true);
   document.addEventListener('pagehide', resetQuote);
+
+  // WebKit doesn't show its edit menu for a range set by JavaScript. Keep
+  // the text in the page and send UIKit only the selection ID and location.
+  let firstTap, contact, menuTimer;
+  const tapInterval = 320;
+  const words = new Intl.Segmenter('zh', {granularity:'word'});
+  function cancelTaps() {
+    firstTap = contact = null;
+    clearTimeout(menuTimer);
+  }
+  function textRange(x, y, block, paragraph) {
+    const caret = document.caretPositionFromPoint?.(x, y);
+    const point = caret || document.caretRangeFromPoint?.(x, y);
+    const node = point?.offsetNode ?? point?.startContainer;
+    const offset = point?.offset ?? point?.startOffset;
+    if (node?.nodeType !== Node.TEXT_NODE || !block.contains(node)) return;
+    // Carets mark boundaries. A tap on the right half of a character puts
+    // the caret after it, including at the very end of a word.
+    const range = document.createRange();
+    const text = node.data;
+    let index;
+    for (const i of [offset, offset - 1]) {
+      if (i < 0 || i >= text.length) continue;
+      range.setStart(node, i);
+      range.setEnd(node, i + 1);
+      const box = range.getBoundingClientRect();
+      if (box.left <= x && x <= box.right && box.top - 4 <= y && y <= box.bottom + 4) {
+        index = i;
+        break;
+      }
+    }
+    if (index === undefined) return;
+    if (paragraph) {
+      if (block.matches('.user-message')) {
+        const previous = text.lastIndexOf('\n\n', index);
+        const end = text.indexOf('\n\n', index);
+        range.setStart(node, previous < 0 ? 0 : previous + 2);
+        range.setEnd(node, end < 0 ? text.length : end);
+      } else {
+        range.selectNodeContents(block);
+      }
+    } else {
+      const part = words.segment(text).containing(index);
+      if (!part?.segment.trim()) return;
+      range.setStart(node, part.index);
+      range.setEnd(node, part.index + part.segment.length);
+    }
+    return range;
+  }
+
+  document.addEventListener('touchstart', event => {
+    const target = event.target;
+    const block = target.closest?.('p,li,pre,h1,h2,h3,h4,h5,h6,td,th,blockquote,.message-text,.user-message');
+    if (event.touches.length !== 1 || !block?.closest('#conversation .message-text, #conversation .user-message') ||
+        target.closest('a,button,img,video,audio,input,textarea,select,[contenteditable],.question-card,[role="button"]')) {
+      cancelTaps();
+      return;
+    }
+    const {clientX:x, clientY:y} = event.touches[0];
+    contact = {block,x,y,start:performance.now()};
+  }, {passive:true});
+  document.addEventListener('touchmove', event => {
+    if (!contact) return;
+    const p = event.touches[0];
+    if (!p || Math.hypot(p.clientX-contact.x,p.clientY-contact.y) > 10) cancelTaps();
+  }, {passive:true});
+  document.addEventListener('touchcancel', cancelTaps, {passive:true});
+  document.addEventListener('touchend', event => {
+    if (!contact) return;
+    const tap = contact;
+    contact = null;
+    const {x,y,block} = tap;
+    const now = performance.now();
+    if (event.touches.length || now-tap.start > 260 || !block.isConnected) return cancelTaps();
+    if (!firstTap || firstTap.block !== block || now-firstTap.time > tapInterval ||
+        Math.hypot(firstTap.x-x, firstTap.y-y) > 24) {
+      clearTimeout(menuTimer);
+      firstTap = {block,x,y,time:now,count:1};
+      menuTimer = setTimeout(cancelTaps, tapInterval);
+      return;
+    }
+    const paragraph = firstTap.count === 2;
+    const range = textRange(x,y,block,paragraph);
+    if (!range || range.collapsed) return cancelTaps();
+    if (event.cancelable) event.preventDefault();
+    clearTimeout(menuTimer);
+    firstTap = paragraph ? null : {block,x,y,time:now,count:2};
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const id = window.codexSelection.prepare();
+    if (!id) return cancelTaps();
+    // Keep the word highlighted while waiting for a possible third tap.
+    menuTimer = setTimeout(() => {
+      firstTap = null;
+      if (pendingQuote?.id !== id || !block.isConnected || selection.isCollapsed) return;
+      send({kind:'selectionMenu', id, x, y});
+    }, paragraph ? 0 : tapInterval);
+  }, {passive:false});
+  document.addEventListener('scroll', cancelTaps, {passive:true,capture:true});
+  window.addEventListener('pagehide', cancelTaps);
 
   // The app's opt-in switch and iOS permission both gate actual delivery.
   // Forward only completion IDs, never titles, message bodies or URLs.
