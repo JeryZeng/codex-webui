@@ -292,7 +292,21 @@ await page.evaluate(()=>{
   api.notify('item/completed',{turnId,item:{id:'blank',type:'reasoning',summary:[]}});
   api.notify('item/started',{turnId,item:{id:'more',type:'commandExecution',command:'bun run check'}});
   if(title()!=='Checking changes')throw new Error('The last public heading should survive tools and empty items');
+  const item={type:'contextCompaction',id:'compact-1'};
+  api.notify('item/started',{turnId,item});
+  if(title()!=='Compacting context…')throw new Error('Context compaction must take priority over tool and reasoning labels');
+  api.syncTurnSnapshot({id:turnId,status:'inProgress',items:[item]});
+  if(title()!=='Compacting context…')throw new Error('An incomplete snapshot cleared an active compaction');
+  api.notify('item/completed',{turnId,item});
+  api.notify('thread/compacted',{turnId});
+  api.syncTurnSnapshot({id:turnId,status:'inProgress',items:[{...item,startedAtMs:1,completedAtMs:5}]});
+  const rows=document.querySelectorAll('.context-compaction');
+  if(title()!=='Checking changes'||rows.length!==1||rows[0].textContent!=='Context compacted')
+    throw new Error('Compaction should leave one history entry and restore the active heading');
+  api.syncTurnSnapshot({id:turnId,status:'inProgress',items:[{...item,id:'compact-2',startedAtMs:10,completedAtMs:null}]});
+  if(title()!=='Compacting context…')throw new Error('Reopening a compacting turn should restore its status');
   api.syncTurnSnapshot({id:turnId,status:'interrupted',items:[]});
+  if(document.querySelector('.context-compaction[data-active]'))throw new Error('Interrupted compaction stayed active');
   if(document.querySelector('.turn-working'))throw new Error('The status must stop with its turn');
   const other={id:'fresh',status:'inProgress',items:[{id:'first',type:'reasoning',content:['**Not a status**']}]};
   api.syncTurnSnapshot(other);

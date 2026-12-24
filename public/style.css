@@ -54,6 +54,9 @@ body.side-panel-open{--changes-w:340px}body.review-split-open.side-panel-open{--
 .native-turn-timeline.assistant-turn{display:flex;max-width:760px;flex-direction:column;gap:0}
 .native-turn-timeline>.assistant-body{min-width:0}
 .turn-working{display:flex;align-items:center;gap:8px;color:var(--app-text-secondary);font-size:12px}
+.context-compaction,.steer-status{color:var(--app-text-secondary);font-size:12px;line-height:18px}
+.steer-status{color:var(--app-link);text-align:end;margin-inline-end:4px}
+.native-turn-timeline:has(.turn-working) .context-compaction[data-active]{display:none}
 .turn-working .working-title{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .turn-working time{flex:none;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--app-text-tertiary)}
 .turn-working time::before{content:"("}
@@ -128,7 +131,7 @@ body.side-panel-open{--changes-w:340px}body.review-split-open.side-panel-open{--
 .worked-for-divider[aria-expanded=true] .activity-chevron{transform:rotate(90deg)}
 .worked-for-divider[aria-expanded=true]:not([hidden]) + .assistant-body{margin-bottom:var(--conversation-item-gap)}
 /* Keep user follow-ups and generated images visible in either state. */
-.worked-for-divider[aria-expanded=false]:not([hidden]) + .assistant-body .turn-event-stream > :is(.activity-group,.assistant-commentary){display:none}
+.worked-for-divider[aria-expanded=false]:not([hidden]) + .assistant-body .turn-event-stream > :is(.activity-group,.assistant-commentary,.context-compaction){display:none}
 .worked-for-divider[aria-expanded=false]:not([hidden]) + .assistant-body:has(.turn-event-stream > :is(.user-turn,.assistant-generated-image)){margin-bottom:var(--conversation-item-gap)}
 
 /* Codex Desktop 26.707 shell tokens and panel layout. */

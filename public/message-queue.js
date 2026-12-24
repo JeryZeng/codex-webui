@@ -11,9 +11,10 @@ function queueAction(name, title) {
   return button;
 }
 
-export function messageQueue(container, {rpc, t, toast, current, turn, sync, recover, focus}) {
+export function messageQueue(container, {rpc, t, toast, current, turn, sync, recover, focus, previewSteer}) {
   let generation = 0;
   const pending = new Set();
+  const steering = new Set();
   function clear() {
     generation++;
     container.replaceChildren();
@@ -26,7 +27,7 @@ export function messageQueue(container, {rpc, t, toast, current, turn, sync, rec
     try {
       const {data} = await rpc('thread/queue/list', {threadId, limit:100});
       if (ticket !== generation || current() !== threadId || !Array.isArray(data)) return;
-      container.replaceChildren(...data.map(item => {
+      container.replaceChildren(...data.filter(item=>!steering.has(item.id)).map(item => {
         const row = document.createElement('div');
         const label = document.createElement('span');
         const content = userInputParts(item.input);
@@ -45,6 +46,7 @@ export function messageQueue(container, {rpc, t, toast, current, turn, sync, rec
           if (pending.has(item.id) || current() !== threadId) return;
           pending.add(item.id);
           edit.disabled = send.disabled = true;
+          let rollback;
           try {
             const params = {threadId, queuedSubmissionId:item.id};
             if (editing) {
@@ -54,14 +56,21 @@ export function messageQueue(container, {rpc, t, toast, current, turn, sync, rec
               await recover(threadId, userInputParts(input));
             } else {
               const expectedTurnId = turn();
-              if (expectedTurnId) await rpc('host/queue/steer', {...params,expectedTurnId});
-              else await rpc('thread/queue/start', params);
+              if (expectedTurnId) {
+                rollback = previewSteer(expectedTurnId, item);
+                steering.add(item.id);
+                row.remove();
+                container.hidden = !container.childElementCount;
+                await rpc('host/queue/steer', {...params,expectedTurnId});
+              } else await rpc('thread/queue/start', params);
               if (current() === threadId) sync();
             }
           } catch (error) {
+            rollback?.();
             if (error.code === 'queue_recovery_failed') await recover(threadId, content);
             toast(t(error.message), 5200);
           } finally {
+            steering.delete(item.id);
             pending.delete(item.id);
             edit.disabled = send.disabled = false;
             if (current() === threadId) refresh();
@@ -72,7 +81,7 @@ export function messageQueue(container, {rpc, t, toast, current, turn, sync, rec
         row.append(label,edit,send);
         return row;
       }));
-      container.hidden = !data.length;
+      container.hidden = !container.childElementCount;
     } catch { /* Older app servers may not expose a queue. Never auto-steer. */ }
   }
   return {clear,refresh};

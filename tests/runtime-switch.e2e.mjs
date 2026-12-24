@@ -26,6 +26,14 @@ try {
     window.__codexWebuiDebug.state.config.runtime===runtime,runtime);
   const select=async runtime=>{
     await page.tap('#productModeButton');
+    const icons=await page.locator('#runtimeMenu button svg').evaluateAll(nodes=>nodes.map(node=>{
+      const {x,width,height}=node.getBoundingClientRect();
+      return {x,width,height};
+    }));
+    assert.equal(icons.length,2);
+    assert.deepEqual(icons[0],icons[1]);
+    assert.equal(icons[1].width,16);
+    assert.equal(await page.locator('[data-runtime="windows"] path').evaluate(el=>getComputedStyle(el).stroke),'none');
     await page.tap('[data-runtime="'+runtime+'"]');
     await ready(runtime);
   };

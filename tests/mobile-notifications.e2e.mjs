@@ -231,6 +231,7 @@ try {
   await asyncForm.locator('input[type=radio]').first().check();
   await asyncForm.locator('button').click();
   await first.locator('.question-reply').first().waitFor();
+  await first.getByText('extra text',{exact:true}).waitFor();
   assert.equal(await first.locator('.question-reply:visible').count(),1);
   assert.equal(await first.locator('.question-reply strong').first().textContent(),'Swift');
   assert.equal(await first.locator('.user-message:visible').last().textContent(),'extra text');

@@ -56,7 +56,14 @@ try{
           return ok({input:item.input});
         }
         if (payload.method === 'host/queue/steer') {
-          window.__queue = list.filter(item=>item.id!==payload.params.queuedSubmissionId);
+          const queued = list.find(item=>item.id===payload.params.queuedSubmissionId);
+          if (window.__rejectSteer) return Response.json({type:'rpc/error',id:payload.id,error:'Could not steer. The message was queued again.'});
+          window.__queue = list.filter(item=>item!==queued);
+          window.__deliverSteer = () => api.notify('item/completed',{
+            threadId:queued.threadId, turnId:payload.params.expectedTurnId,
+            item:{id:'real-'+queued.id, clientId:queued.clientUserMessageId, type:'userMessage',content:queued.input}
+          });
+          if (window.__holdSteer) return new Promise(resolve=>window.__acceptSteer=()=>resolve(ok({})));
           return ok({});
         }
         if (window.__composerStaleMode) {
@@ -110,7 +117,23 @@ try{
   assert.equal(queueBox.x, composerBox.x);
   assert.equal(queueBox.width, composerBox.width);
   assert.ok(await page.locator('#messageQueue').evaluate(el=>el.scrollWidth===el.clientWidth));
+  await page.evaluate(()=>{
+    window.__holdSteer=true;
+    window.__codexWebuiDebug.notify('item/started',{turnId:'composer-turn',item:{id:'tool',type:'commandExecution',command:'bun test'}});
+  });
   await steerNow.nth(1).click();
+  const preview=page.locator('.user-turn[data-pending-steer]');
+  assert.equal(await preview.locator('.user-message').textContent(),'Second'.repeat(80));
+  assert.match(await preview.locator('.steer-status').textContent(),/after the current tool call/);
+  await page.evaluate(()=>{
+    window.__holdSteer=false;
+    window.__acceptSteer();
+    window.__codexWebuiDebug.notify('item/completed',{turnId:'composer-turn',item:{id:'tool',type:'commandExecution',command:'bun test'}});
+  });
+  assert.equal(await preview.locator('.steer-status').textContent(),'Waiting to steer…');
+  await page.evaluate(()=>{window.__deliverSteer();window.__deliverSteer()});
+  assert.equal(await preview.count(),0);
+  assert.equal(await page.locator('.user-message').filter({hasText:'Second'}).count(),1);
   await page.waitForFunction(()=>document.querySelectorAll('#messageQueue>div').length===1);
   assert.match(await page.locator('#messageQueue').innerText(), /Change direction/);
   const immediate = await page.evaluate(()=>window.__composerRpcCalls.filter(call=>call.method==='host/queue/steer'));
@@ -127,7 +150,17 @@ try{
   await page.press('#prompt','Enter');
   await steerNow.waitFor();
   assert.equal(await queued.innerText(),'Edited text');
+  await page.evaluate(()=>{window.__rejectSteer=true});
   await steerNow.click();
+  await steerNow.waitFor();
+  assert.equal(await preview.count(),0);
+  assert.equal(await queued.innerText(),'Edited text');
+  await page.evaluate(()=>{window.__rejectSteer=false;window.__holdSteer=true;window.__acceptSteer=null});
+  await steerNow.click();
+  await page.waitForFunction(()=>!!window.__acceptSteer);
+  await page.evaluate(()=>{window.__deliverSteer();window.__holdSteer=false;window.__acceptSteer()});
+  assert.equal(await preview.count(),0);
+  assert.equal(await page.locator('.user-message').filter({hasText:'Edited text'}).count(),1);
   await page.waitForFunction(()=>document.querySelector('#messageQueue').hidden);
   assert.equal(await page.locator('#messageQueue').boundingBox(), null);
   await page.click('#sendButton');
@@ -137,8 +170,8 @@ try{
   await page.evaluate(()=>{const api=globalThis.__codexWebuiDebug;api.state.active={id:'external-thread',name:'External thread',cwd:api.state.config.defaultCwd,turns:[],canAcceptDirectInput:null};api.syncTurnSnapshot({id:'external-turn',status:'inProgress',itemsView:'full',items:[]});window.__composerConflictMode=true;window.__composerConflictCallStart=window.__composerRpcCalls.length});
   await page.locator('#prompt').fill('Keep this message when the CLI owns the task.');
   await page.click('#sendButton');
-  await page.waitForFunction(()=>document.querySelector('#toast')?.classList.contains('show'));
-  const conflict=await page.evaluate(()=>({input:document.querySelector('#prompt')?.value,toast:document.querySelector('#toast')?.textContent?.trim(),activeId:globalThis.__codexWebuiDebug.state.active?.id,calls:window.__composerRpcCalls.slice(window.__composerConflictCallStart).map(call=>call.method),mode:document.querySelector('#sendButton')?.dataset.submitMode}));
+  await page.waitForFunction(()=>document.querySelector('#toast')?.textContent.includes('another Codex'));
+  const conflict=await page.evaluate(()=>({input:document.querySelector('#prompt')?.value,toast:document.querySelector('#toast')?.textContent?.trim(),activeId:globalThis.__codexWebuiDebug.state.active?.id,calls:window.__composerRpcCalls.slice(window.__composerConflictCallStart).map(call=>call.method).filter(method=>method!=='thread/list'),mode:document.querySelector('#sendButton')?.dataset.submitMode}));
   await page.evaluate(()=>{const api=globalThis.__codexWebuiDebug;window.__composerConflictMode=false;api.state.active={id:'stale-thread',name:'Stale thread',cwd:api.state.config.defaultCwd,turns:[],canAcceptDirectInput:true};api.syncTurnSnapshot({id:'stale-turn',status:'inProgress',itemsView:'full',items:[]});window.__composerStaleMode=true;window.__composerStaleTurnId='stale-turn';window.__composerStaleSteerAttempted=false;window.__composerStaleCallStart=window.__composerRpcCalls.length;document.querySelector('#toast')?.classList.remove('show')});
   await page.locator('#prompt').fill('Continue after the previous turn already finished.');
   await page.locator('#prompt').press('Enter');
@@ -187,7 +220,10 @@ try{
   assert.deepEqual(await page.evaluate(()=>window.__queue.at(-1).input),[photo,{type:'text',text:'Photo caption'}]);
   await steerNow.click();
   await page.waitForFunction(()=>document.querySelector('#messageQueue').hidden);
+  assert.equal(await preview.locator('img').count(),1);
   await page.evaluate(()=>globalThis.__codexWebuiDebug.syncTurnSnapshot({id:'upload-turn',status:'completed',items:[]}));
+  assert.equal(await preview.count(),0);
+  assert.match(await page.locator('#toast').textContent(),/Steer unconfirmed/);
   await chooseImage();
   await page.fill('#prompt','Describe this');
   await page.click('#sendButton');

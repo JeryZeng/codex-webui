@@ -987,6 +987,17 @@ function syncTurnProgress(turnId,snapshot){
       }
     }
     if(snapshot.status)turn.dataset.status=snapshot.status;
+    if(snapshot.status && snapshot.status!=='inProgress'){
+      for(const row of turn.querySelectorAll('.context-compaction[data-active]')){
+        finishCompaction(row,snapshot.status==='completed');
+      }
+      const unconfirmed=turn.querySelectorAll('.user-turn[data-pending-steer]');
+      for(const bubble of unconfirmed){
+        state.items.delete(bubble.dataset.pendingSteer);
+        bubble.remove();
+      }
+      if(unconfirmed.length)toast(t('Steer unconfirmed. Check the conversation before resending.'),5200);
+    }
   }
   // A final answer can start streaming long before the turn actually finishes.
   // A later snapshot must not undo the user's choice to expand a finished turn.
@@ -994,7 +1005,7 @@ function syncTurnProgress(turnId,snapshot){
     if(!divider.hidden)divider.hidden=true;
     return;
   }
-  const process=turn.querySelector('.turn-event-stream > :is(.activity-group,.assistant-commentary:not([hidden]))');
+  const process=turn.querySelector('.turn-event-stream > :is(.activity-group,.context-compaction,.assistant-commentary:not([hidden]))');
   const final=turn.querySelector('.turn-final-slot .message-text:not(:empty)');
   const hidden=!(process&&final);
   if(divider.hidden!==hidden)divider.hidden=hidden;
@@ -1097,16 +1108,37 @@ function sameInput(a, b) {
   return a?.text === b.text && a.images.length === b.images.length &&
     a.images.every((part,i)=>part.path === b.images[i].path && part.url === b.images[i].url);
 }
-function claimOptimisticUser(item,root) {
+function previewSteer(turnId,{input,clientUserMessageId,id}){
+  const key='local-'+(clientUserMessageId||id);
+  const bubble=upsertItem({type:'userMessage',id:key,content:input,startedAtMs:Date.now()},
+    turnId,$('#conversation'),true,true);
+  bubble.dataset.pendingSteer=key;
+  const status=document.createElement('span');
+  status.className='steer-status';
+  status.setAttribute('role','status');
+  bubble.append(status);
+  refreshWorkingIndicator(state.turns.get(turnId));
+  scrollBottom();
+  // A notification can confirm the message even before the RPC returns.
+  return ()=>{
+    if(state.items.get(key)!==bubble)return;
+    state.items.delete(key);
+    bubble.remove();
+  };
+}
+function claimOptimisticUser(item,root,turnId) {
   if (String(item.id).startsWith('local-')) return null;
   const content = userInputParts(item.content);
   const candidates = [...root.querySelectorAll('.user-turn[data-optimistic-user="true"]')];
   const clientId = item.clientId || item.client_id;
   const el = clientId ? state.items.get('local-' + clientId) :
-    candidates.find(node => sameInput(renderedInputs.get(node),content));
+    candidates.find(node => (!node.dataset.pendingSteer || node.dataset.userTurnId===turnId) &&
+      sameInput(renderedInputs.get(node),content));
   if (!el) return null;
   for (const [id,node] of state.items) if (node === el) state.items.delete(id);
   delete el.dataset.optimisticUser;
+  delete el.dataset.pendingSteer;
+  el.querySelector('.steer-status')?.remove();
   state.items.set(item.id,el);
   return el;
 }
@@ -1144,6 +1176,33 @@ function syncAsyncQuestions(turnId,active=turnId===activeTurnId()){
     card.closest('.assistant-response').hidden=resolved;
   }
 }
+function finishCompaction(row,completed){
+  delete row.dataset.active;
+  row.textContent=t(completed?'Context compacted':'Context compaction stopped');
+}
+function upsertCompaction(item,turnId,root,live){
+  const turn=ensureTurnTimeline(turnId,root);
+  let row=state.items.get(item.id);
+  // Timing-only snapshots can arrive between the start and finish notifications.
+  const active=item.status==='inProgress'||(!item.status && item.completedAtMs==null &&
+    (item.startedAtMs!=null || row?.hasAttribute('data-active')));
+  if(!row){
+    row=document.createElement('div');
+    row.className='context-compaction';
+    turn.querySelector('.turn-event-stream').append(row);
+    state.items.set(item.id,row);
+    if(active){
+      row.dataset.active='';
+      row.textContent=t('Compacting context…');
+    }
+  }
+  if(!active)finishCompaction(row,!item.status||item.status==='completed');
+  if(live){
+    refreshWorkingIndicator(turn);
+    scrollBottom();
+  }
+  return row;
+}
 function upsertItem(item,turnId,root=$('#conversation'),live=true,steering){
   if(item.type==='reasoning'){
     const previous=state.activityItems.get(turnId)?.get(String(item.id));
@@ -1161,6 +1220,7 @@ function upsertItem(item,turnId,root=$('#conversation'),live=true,steering){
   }
   root.querySelector('#emptyState')?.remove();
   root.querySelector(':scope > [data-notice]')?.remove();
+  if(item.type==='contextCompaction')return upsertCompaction(item,turnId,root,live);
   let el=state.items.get(item.id),row;
   if(item.type==='userMessage'&&item.legacyId){
     const legacy=state.items.get(item.legacyId);
@@ -1172,7 +1232,7 @@ function upsertItem(item,turnId,root=$('#conversation'),live=true,steering){
     }
   }
   if(!el&&item.type==='userMessage'){
-    el=claimOptimisticUser(item,root);
+    el=claimOptimisticUser(item,root,turnId);
     if(el)el.dataset.userTurnId=turnId;
   }
   if(!el&&item.type==='agentMessage')el=claimEquivalentAgentMessage(item,turnId);if(!el){
@@ -1188,7 +1248,7 @@ function upsertItem(item,turnId,root=$('#conversation'),live=true,steering){
     const body = el.querySelector('.user-message'), content = userInputParts(item.content);
     const reply = parseQuestionReply(content.text);
     if (reply) {
-      renderQuestionReply(body,reply,answeredQuestions,item.id);
+      renderQuestionReply(body,reply,el.dataset.optimisticUser ? new Map() : answeredQuestions,item.id);
       syncAsyncQuestions(turnId);
     } else if (!sameInput(renderedInputs.get(el), content)) {
       body.textContent = content.text;
@@ -1213,15 +1273,17 @@ function upsertItem(item,turnId,root=$('#conversation'),live=true,steering){
       const card=questionForm(questions,t,async result=>{
         if(!body.isConnected||turnId!==activeTurnId())return;
         const threadId=state.active.id;
+        const input=[{type:'text',text:formatQuestionReply(questions,result)}];
+        const clientUserMessageId=newMessageId();
+        const rollback=previewSteer(turnId,{input,clientUserMessageId});
         try{
-          const text=formatQuestionReply(questions,result);
-          await rpc('turn/steer',{threadId,expectedTurnId:turnId,input:[{type:'text',text}]});
+          await rpc('turn/steer',{threadId,expectedTurnId:turnId,input,clientUserMessageId});
           if(!body.isConnected||threadId!==state.active?.id)return;
           card.dataset.sent='true';
           syncAsyncQuestions(turnId);
           refreshWorkingIndicator(timeline);
           scheduleActiveThreadSync(0);
-        }catch(error){toast(t(threadInputErrorMessage(error)),5200)}
+        }catch(error){rollback();toast(t(threadInputErrorMessage(error)),5200)}
       });
       card.dataset.questionIds=JSON.stringify(questions.map(q=>q.id));
       body.append(card);
@@ -1423,6 +1485,13 @@ function onNotification(method,p){
   }
   resumeFollowingBeforeUpdate();
   if(method==='account/updated')loadAccount(true);
+  else if(method==='thread/compacted'&&(!p.threadId||p.threadId===state.active?.id)){
+    const turn=state.turns.get(p.turnId);
+    const row=turn?.querySelector('.context-compaction[data-active]');
+    if(row)finishCompaction(row,true);
+    else if(!turn?.querySelector('.context-compaction'))toast(t('Context compacted'));
+    refreshWorkingIndicator(turn);
+  }
   else if(method==='account/rateLimits/updated'&&(!p.rateLimits?.limitId||p.rateLimits.limitId==='codex'))scheduleAccountUsageRefresh();
   else if(method==='thread/started'){addStartedThread(p.thread);renderThreads()}
   else if(method==='thread/name/updated')updateChatName(p.threadId,p.threadName??p.name??'');
@@ -1891,7 +1960,7 @@ function hasComposerInput() {
   return composerImages.length > 0 || !!$('#prompt').value.trim();
 }
 const queue = messageQueue($('#messageQueue'), {
-  rpc, t, toast, current: () => state.active?.id, turn: activeTurnId, sync: () => scheduleActiveThreadSync(0),
+  rpc, t, toast, previewSteer, current: () => state.active?.id, turn: activeTurnId, sync: () => scheduleActiveThreadSync(0),
   focus: () => $('#prompt').focus({preventScroll:true}),
   async recover(threadId, content) {
     await drafts.append(content, threadId === state.active?.id ? undefined : 'thread:' + threadId);
@@ -1999,6 +2068,9 @@ async function prepareAttachments(files, draftIsCurrent, signal) {
   }
 }
 
+function newMessageId(){
+  return crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join('-');
+}
 async function submitPrompt(event) {
   event.preventDefault();
   const input = $('#prompt'), text = input.value.trim(), turnId = activeTurnId();
@@ -2033,7 +2105,7 @@ async function submitPrompt(event) {
   state.composerMentions = [];
   renderContextTray();
   refreshAttachments();
-  const clientUserMessageId = crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join('-');
+  const clientUserMessageId = newMessageId();
   let optimisticId;
   try {
     if (!state.active) {
@@ -2125,6 +2197,7 @@ function syncComposerSubmitState(){const button=$('#sendButton');if(!button)retu
 let workingTimer;
 function workingTitle(turn) {
   if(turn.querySelector('.approval-card'))return t('Waiting for approval');
+  if(turn.querySelector('.context-compaction[data-active]'))return t('Compacting context…');
   if(turn.querySelector('.question-card:not([hidden])'))return t('Waiting for your answer');
   const items=state.activityItems.get(turn.dataset.turnId);
   let tool;
@@ -2141,6 +2214,14 @@ function workingTitle(turn) {
   return turn.dataset.planStep||tool||t('Working');
 }
 function refreshWorkingIndicator(turn){
+  const pending=turn?.querySelectorAll('.steer-status');
+  if(pending?.length){
+    const items=state.activityItems.get(turn.dataset.turnId);
+    const busy=items && [...items.values()].some(item=>!['reasoning','plan'].includes(item.type) &&
+      ['inProgress','running','pendingInit'].includes(item.status));
+    const hint=t(busy?'Will steer after the current tool call finishes':'Waiting to steer…');
+    for(const node of pending)if(node.textContent!==hint)node.textContent=hint;
+  }
   const indicator=turn?.querySelector('.turn-working');
   if(!indicator)return;
   const label=indicator.querySelector('.working-title'),title=workingTitle(turn);
