@@ -1,4 +1,4 @@
-import SwiftUI
+import UIKit
 import AVKit
 import QuickLook
 import WebKit
@@ -247,6 +247,10 @@ final class FileViewer: UIViewController, QLPreviewControllerDataSource, UIScrol
             html.start()
             return
         }
+        if mode?.selectedSegmentIndex == 0 && file.isMarkdown {
+            embed(MarkdownPage(session: session, file: file, source: source))
+            return
+        }
         let text = UITextView()
         text.isEditable = false
         text.isFindInteractionEnabled = true
@@ -254,11 +258,6 @@ final class FileViewer: UIViewController, QLPreviewControllerDataSource, UIScrol
         text.font = .monospacedSystemFont(ofSize: 14, weight: .regular)
         text.textColor = .label
         stage.fill(with: text)
-        if mode?.selectedSegmentIndex == 0 && file.isMarkdown {
-            let doc = UIHostingController(rootView: MarkdownPage(source: source))
-            embed(doc)
-            return
-        }
         text.text = source
         guard file.start > 0 else { return }
         let string = source as NSString
