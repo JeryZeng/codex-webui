@@ -439,7 +439,7 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 .autocomplete-description{overflow:hidden;color:var(--app-text-tertiary);font-size:12px;line-height:17px;text-overflow:ellipsis;white-space:nowrap}
 .autocomplete-empty{padding:12px 10px;color:var(--app-text-tertiary);font-size:12px}
 .composer textarea{min-height:70px;padding:15px 14px 9px;background:transparent;font-size:14px;line-height:20px}
-.composer-footer{min-height:43px;gap:4px;padding:3px 7px 7px}
+.composer-footer{container:composer-tools / inline-size;min-height:43px;gap:4px;padding:3px 7px 7px}
 .composer-left,.composer-right{gap:3px}
 .composer-circle-button{width:28px;height:28px;display:inline-grid;flex:0 0 28px;place-items:center;border-radius:50%;color:var(--app-text-secondary);line-height:0}
 .composer-circle-button:hover{background:var(--app-hover);color:var(--app-text)}
@@ -532,12 +532,11 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 .send-button[data-submit-mode=stop] .icon-slot>svg{transform:none}
 @media(max-width:720px){
   .composer textarea{min-height:62px}
-  .composer-footer{overflow:hidden}
+  .composer-footer{gap:8px;padding:4px 9px 9px}
   .composer-project-control{max-width:128px}
   .composer-project-control #composerProjectLabel{max-width:74px}
-  .model-trigger{width:auto;max-width:150px}
+  .model-trigger{width:auto;max-width:100%}
   .model-trigger>span:first-child{display:inline-block}
-  .model-trigger #modelLabel{max-width:78px}
   .message-image{max-height:52vh}
   .activity-output.activity-image-output{margin-left:20px}
   .image-viewer{width:100vw;height:100dvh;border:0;border-radius:0}
@@ -545,18 +544,35 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
   .image-viewer-heading span{display:none}
   .image-viewer-original{padding-inline:7px}
 }
-@media(max-width:420px){
-  .composer-dock{padding-top:4px}
-  .approval-control .control-label{display:none}
-  .approval-control{width:28px;padding:0;justify-content:center}
-  .composer-project-control{max-width:88px}
-  .composer-project-control>.icon-slot:first-child{display:none}
-  .composer-project-control #composerProjectLabel{max-width:54px}
-  .model-trigger{max-width:118px;padding-inline:5px}
-  .model-trigger #modelLabel{max-width:54px}
-  .composer-left{min-width:0;flex:1}
-}
+@media(max-width:420px){.composer-dock{padding-top:4px}}
 @media(max-width:360px){.context-usage{display:none}}
+
+/* Measure the available row, including when the conversation sidebar is docked. */
+@container composer-tools (max-width:560px){
+  .composer-left,.composer-right{gap:8px}
+  .composer-left{flex:1}
+  .composer-right,.permission-picker{flex:none}
+  .composer-circle-button,.send-button{width:36px;height:36px;flex:0 0 36px;margin:0}
+  .composer-circle-button .icon-slot,.composer-circle-button .icon-slot>svg{width:18px;height:18px}
+  .composer-text-button{height:36px}
+  .composer-text-button .icon-slot{min-width:0;flex:none}
+  .approval-control{width:42px;gap:2px;padding:0;justify-content:center}
+  .approval-control .control-label{display:none}
+  .approval-control .icon-slot:first-child,.approval-control .icon-slot:first-child>svg{width:17px;height:17px}
+  .composer-project-control{flex:none;max-width:110px}
+  .model-trigger{max-width:100%;padding-inline:3px;gap:7px}
+  .model-trigger #effortLabel{max-width:50%;overflow:hidden;text-overflow:ellipsis}
+}
+@container composer-tools (max-width:405px){
+  .composer-project-control{width:36px;justify-content:center}
+  .composer-project-control :is(#composerProjectLabel,.chevron){display:none}
+}
+@container composer-tools (max-width:330px){
+  .composer-left,.composer-right{gap:4px}
+  .model-trigger{gap:4px;padding-inline:0}
+  .approval-control{width:36px}
+  .approval-control .chevron{display:none}
+}
 
 /* Composer permission surface and native side-panel utilities. */
 .permission-picker{position:relative;min-width:0}
