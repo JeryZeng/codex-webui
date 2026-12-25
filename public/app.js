@@ -2810,12 +2810,16 @@ function connectTerminal(terminalState){if(terminalState.ws&&[WebSocket.OPEN,Web
 function initializeTerminal(terminalState){if(terminalState.term){connectTerminal(terminalState);requestAnimationFrame(()=>fitTerminal(terminalState));return}const dark=matchMedia('(prefers-color-scheme:dark)').matches,host=$(`#${terminalState.hostId}`),term=new Terminal({cursorBlink:!reducedMotion.matches,cursorStyle:'block',fontFamily:'ui-monospace, "SFMono-Regular", "SF Mono", Menlo, Consolas, monospace',fontSize:12,lineHeight:1.2,scrollback:5000,theme:dark?{background:'#181818',foreground:'#f2f2f2',cursor:'#f2f2f2',selectionBackground:'#3b4a5a'}:{background:'#ffffff',foreground:'#0d0d0d',cursor:'#0d0d0d',selectionBackground:'#c8dcf4'}}),fit=new FitAddon;term.loadAddon(fit);term.open(host);terminalState.term=term;terminalState.fit=fit;term.onData(data=>{const ws=terminalState.ws;if(ws?.readyState===WebSocket.OPEN)ws.send(new TextEncoder().encode(data))});term.onResize(()=>sendTerminalResize(terminalState));terminalState.resizeObserver=new ResizeObserver(()=>requestAnimationFrame(()=>fitTerminal(terminalState)));terminalState.resizeObserver.observe(host);connectTerminal(terminalState);globalThis.__codexTerminals=terminalStates;if(terminalState===terminalStates.bottom)globalThis.__codexTerminal={term,fit,state:terminalState}}
 function setBottomPanelView(kind='launcher'){const launcher=kind==='launcher',terminal=kind==='terminal',labels={browser:['Browser','globe','Open Browser from the right panel to keep it beside the chat.'],files:['Files','folderOpen','Choose or switch the local project folder available to this WebUI.']};$('#bottomPanelLauncher').hidden=!launcher;$('#terminalHost').hidden=!terminal;$('#bottomPanelUtility').hidden=launcher||terminal;$('#bottomPanelTab').textContent=launcher?'New tab':terminal?'Terminal':labels[kind]?.[0]||'New tab';if(launcher)return;bottomPanelLastView=kind;if(terminal){initializeTerminal(terminalStates.bottom);requestAnimationFrame(()=>{fitTerminal(terminalStates.bottom);terminalStates.bottom.term?.focus()});return}const[title,icon,description]=labels[kind];$('#bottomPanelIcon').innerHTML=codexIcon(icon);$('#bottomPanelUtilityTitle').textContent=title;$('#bottomPanelDescription').textContent=description;const action=$('#bottomPanelAction');action.hidden=kind!=='files';action.textContent='Choose project folder';action.onclick=kind==='files'?openFolderPicker:null}
 function setBottomPanelOpen(open){const panel=$('#bottomPanel');panel.inert=!open;panel.hidden=!open;document.body.classList.toggle('bottom-panel-open',open);$('#toggleBottomPanel').setAttribute('aria-pressed',String(open));$('#toggleBottomPanel').setAttribute('aria-expanded',String(open));if(open)setBottomPanelView(bottomPanelLastView||'launcher')}
-// Use the actual WebView width. Folding and unfolding must keep the current document alive.
+// Use the available CSS width for all touch screens, including browser tabs
+// without the app bridge. Keep the document and both chat tabs mounted.
 function installAdaptiveLayout(){
-  if(!window.codexMobileAdaptive||!document.documentElement.classList.contains('mobile-device'))return;
-  document.documentElement.classList.add('mobile-adaptive');
-  const wide=matchMedia('(min-width: 680px)');
-  installPanelResize(wide);
+  if(!document.documentElement.classList.contains('mobile-device'))return;
+  const wide=matchMedia('(min-width: 600px)');
+  installSidebarSwipe(setMobileSidebarOpen,wide);
+  if(window.codexMobileAdaptive){
+    document.documentElement.classList.add('mobile-adaptive');
+    installPanelResize(wide);
+  }
   const sync=()=>{
     document.documentElement.classList.toggle('mobile-wide',wide.matches);
     document.body.classList.remove('mobile-sidebar-open');
@@ -2825,6 +2829,7 @@ function installAdaptiveLayout(){
   };
   wide.addEventListener('change',sync);
   sync();
+  if(!window.codexMobileAdaptive)return;
   let width=0;
   new ResizeObserver(([entry])=>{
     if(width===entry.contentRect.width)return;
@@ -2932,7 +2937,6 @@ globalThis.__codexWebuiDebug={notify:onNotification,request:onServerRequest,stat
 function boot(){
   installRuntimeMenu($('#productModeButton'),$('#runtimeMenu'));
   installAdaptiveLayout();
-  installSidebarSwipe(setMobileSidebarOpen);
   syncOverlayPanelMode();
   setStatus('connecting','Connecting to Codex');
   const savedProject=preferences.getItem('codex-webui-project');

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { chromium, devices } from 'playwright';
-import { artifact, launchOptions } from './browser-runtime.mjs';
+import { launchOptions } from './browser-runtime.mjs';
 
 const browser=await chromium.launch(launchOptions());
 const context=await browser.newContext({
@@ -24,10 +24,11 @@ const before=await page.evaluate(()=>({
   scrollWidth:document.documentElement.scrollWidth,
   backdrop:document.querySelector('#sidebarBackdrop').getClientRects().length>0,
   sidebarHidden:getComputedStyle(document.querySelector('#sidebar')).visibility==='hidden',
-  toggle:!!document.querySelector('#toggleSidebar'),
+  toggle:document.querySelector('#toggleSidebar').getClientRects().length>0,
 }));
-await page.tap('#toggleSidebar');
-await page.waitForFunction(()=>Math.abs(document.querySelector('#sidebar').getBoundingClientRect().x)<0.5);
+await page.tap('#newTask');
+await page.setViewportSize({width:669,height:900});
+await page.waitForFunction(()=>innerWidth===669 && document.querySelector('#sidebar').getBoundingClientRect().right===document.querySelector('.conversation-shell').getBoundingClientRect().left);
 const after=await page.evaluate(()=>{const sidebar=document.querySelector('#sidebar'),rect=sidebar.getBoundingClientRect();return{
   x:rect.x,
   right:rect.right,
@@ -38,16 +39,12 @@ const after=await page.evaluate(()=>{const sidebar=document.querySelector('#side
   mainX:document.querySelector('.conversation-shell').getBoundingClientRect().x,
   scrollWidth:document.documentElement.scrollWidth,
 }});
-await page.screenshot({path:artifact('mobile-device-sidebar.png'),fullPage:false});
 
 await page.tap('#sidebarSearchButton');
 await page.waitForFunction(()=>document.activeElement?.id==='threadSearch');
 await page.tap('#sidebarSearchClose');
-await page.tap('#sidebarBackdrop',{position:{x:700,y:80}});
-await page.waitForFunction(()=>getComputedStyle(document.querySelector('#sidebar')).visibility==='hidden');
-
 await page.setViewportSize({width:390,height:844});
-await page.waitForFunction(()=>innerWidth===390);
+await page.waitForFunction(()=>innerWidth===390 && getComputedStyle(document.querySelector('#sidebar')).visibility==='hidden');
 const narrow=await page.evaluate(()=>{const sidebar=document.querySelector('#sidebar'),rect=sidebar.getBoundingClientRect();return{
   width:rect.width,
   mainX:document.querySelector('.conversation-shell').getBoundingClientRect().x,
@@ -77,7 +74,6 @@ const messageLayout=await attachmentMessage.evaluate(message=>{
 });
 assert.deepEqual(messageLayout,{textFits:true,conversationFits:true});
 await page.tap('#toggleSidebar');
-await page.screenshot({path:artifact('mobile-phone-sidebar.png'),fullPage:false});
 await page.tap('#newTask');
 // Focus and hit testing move immediately; visual drawer dismissal may finish a moment later.
 if(!await page.locator('#sidebar').evaluate(node=>node.inert&&document.activeElement?.id==='prompt'))throw new Error('Drawer retained interaction after navigation');
@@ -88,7 +84,6 @@ const afterNewTask=await page.evaluate(()=>{const sidebar=document.querySelector
   active:document.activeElement?.id,
   scrollWidth:document.documentElement.scrollWidth,
 }});
-await page.screenshot({path:artifact('mobile-device-new-chat.png'),fullPage:false});
 
 const desktop=await browser.newPage({viewport:{width:1280,height:800}});
 await desktop.goto(url,{waitUntil:'networkidle'});
@@ -107,12 +102,11 @@ const desktopNarrow=await desktop.evaluate(()=>{const sidebar=document.querySele
   width:rect.width,mainX:document.querySelector('.conversation-shell').getBoundingClientRect().x,scrollWidth:document.documentElement.scrollWidth}});
 await desktop.click('#newTask');
 const desktopNarrowAfterNewTask=await desktop.evaluate(()=>{const sidebar=document.querySelector('#sidebar');return{width:sidebar.getBoundingClientRect().width}});
-await desktop.screenshot({path:artifact('desktop-new-chat-sidebar.png'),fullPage:false});
 
 console.log(JSON.stringify({before,after,narrow,afterNewTask,desktopSidebar,desktopAfterNewTask,desktopNarrow,desktopNarrowAfterNewTask},null,2));
 await browser.close();
-if(!before.coarse||!before.mobileClass||before.backdrop||!before.toggle||!before.sidebarHidden||before.sidebarX>=0||before.sidebarWidth!==275||before.mainX!==0||before.scrollWidth>980
- ||Math.abs(after.x)>0.5||after.position!=='fixed'||!after.visible||!after.topElement||after.mainX!==0||after.scrollWidth>980
+if(!before.coarse||!before.mobileClass||before.backdrop||before.toggle||before.sidebarHidden||before.sidebarX!==0||before.sidebarWidth<210||before.mainX!==before.sidebarWidth||before.scrollWidth>980
+ ||Math.abs(after.x)>0.5||after.position==='fixed'||!after.visible||!after.topElement||after.mainX!==after.right||after.width<210||after.scrollWidth>669
  ||narrow.scrollWidth>390||narrow.width!==275||narrow.mainX!==0
  ||afterNewTask.visible||afterNewTask.active!=='prompt'||afterNewTask.scrollWidth>390
  ||desktopSidebar.x!==0||desktopSidebar.width!==275||desktopSidebar.position!=='static'||desktopSidebar.mainX<274||desktopSidebar.scrollWidth>1280

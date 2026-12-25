@@ -595,7 +595,7 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 @media(max-width:350px){.composer-footer:has(.weekly-control:not([hidden])){padding-inline:4px;gap:2px}}
 
 /* Measure the available row, including when the conversation sidebar is docked. */
-@container composer-tools (max-width:560px){
+@container composer-tools (max-width:570px){
   .dictation-control{display:none}
   #composerWeekly{height:36px}
   .weekly-badge{font-size:11px;padding:4px 5px;gap:4px}
@@ -1087,11 +1087,11 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
   .mobile-adaptive #resizeSidePanel:active{color:var(--app-link)}
 }
 
-/* Keep the same thread list mounted as a fixed column on wide app windows. */
+/* Keep the same thread list mounted as a fixed column on wide touch screens. */
 html.mobile-device.mobile-wide{--sidebar-w:clamp(210px,29vw,260px)}
 .mobile-device.mobile-wide .topbar{grid-template-columns:var(--sidebar-w) minmax(0,1fr) auto}
 .mobile-device.mobile-wide .sidebar{position:relative;inset:auto;z-index:auto;width:var(--sidebar-w);visibility:visible;transform:none;transition:none}
-.mobile-device.mobile-adaptive .app-shell,.mobile-device.mobile-adaptive .topbar{transition:none}
+.mobile-device .app-shell,.mobile-device .topbar{transition:none}
 .mobile-device.mobile-wide .mobile-sidebar-toggle,.mobile-device.mobile-wide .sidebar-backdrop{display:none}
 .mobile-device.mobile-wide .sidebar-search-panel{width:calc(var(--sidebar-w) - 16px)}
 

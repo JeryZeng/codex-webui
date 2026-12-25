@@ -30,9 +30,9 @@ try {
     document.querySelector('#threadPath').textContent = '~/projects/codex-webui/very-long-directory-name';
   });
   await page.waitForSelector('#sendButton[data-submit-mode=stop] rect');
-  for (const width of [382, 320, 375, 430, 591, 600, 601, 680, 950]) {
+  for (const width of [382, 320, 375, 430, 599, 600, 601, 669, 680, 950]) {
     await page.setViewportSize({ width, height: 678 });
-    await page.waitForFunction(wide => document.documentElement.classList.contains('mobile-wide') === wide, width >= 680);
+    await page.waitForFunction(wide => document.documentElement.classList.contains('mobile-wide') === wide, width >= 600);
     const metrics = await page.evaluate(() => {
       const rect = selector => document.querySelector(selector).getBoundingClientRect();
       const button = rect('#sendButton'), square = rect('#sendButton rect');

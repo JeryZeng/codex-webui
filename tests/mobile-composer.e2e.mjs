@@ -26,9 +26,9 @@ try {
   await page.locator('#composerWeekly').waitFor();
   await page.focus('#prompt');
   // The 382px case also reproduces the reduced height with the keyboard open.
-  for (const width of [382, 320, 360, 365, 375, 390, 420, 430, 442, 590, 680, 740, 820]) {
+  for (const width of [382, 320, 360, 365, 375, 390, 420, 430, 442, 599, 600, 669, 680, 740, 820]) {
     await page.setViewportSize({ width, height:width===382 ? 290 : 678 });
-    await page.waitForFunction(wide=>document.documentElement.classList.contains('mobile-wide')===wide,width>=680);
+    await page.waitForFunction(wide=>document.documentElement.classList.contains('mobile-wide')===wide,width>=600);
     for (const newChat of [false,true]) {
       const metrics = await page.evaluate(newChat=>{
         document.querySelector('#composerProjectButton').hidden=!newChat;

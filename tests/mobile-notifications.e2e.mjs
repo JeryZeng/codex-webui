@@ -139,9 +139,9 @@ try {
     assert.deepEqual(ime,{native:true,restored:true,cursor:5});
     const long=('> 中文引文 mixed with English, **重点** 和一段较长的文字。'.repeat(3)+'\n').repeat(12);
     await page.fill('#prompt',long);
-    for(const size of [{width:390,height:800},{width:680,height:730},{width:800,height:390},{width:390,height:800}]){
+    for(const size of [{width:390,height:800},{width:600,height:730},{width:669,height:730},{width:800,height:390},{width:390,height:800}]){
       await page.setViewportSize(size);
-      await page.waitForFunction(wide=>document.documentElement.classList.contains('mobile-wide')===wide,size.width>=680);
+      await page.waitForFunction(wide=>document.documentElement.classList.contains('mobile-wide')===wide,size.width>=600);
       const result=await page.evaluate(async()=>{
         const input=document.querySelector('#prompt'),mirror=document.querySelector('#promptHighlight');
         const paint=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
@@ -153,10 +153,10 @@ try {
       });
       assert.deepEqual(result,{visible:true,scroll:100,input:100,diff:0,width:0});
       assert.equal(await page.inputValue('#prompt'),long);
-      assert.equal(await page.locator('#sidebar').evaluate(el=>el.inert),size.width<680);
-      assert.equal(await page.locator('#toggleSidebar').isVisible(),size.width<680);
+      assert.equal(await page.locator('#sidebar').evaluate(el=>el.inert),size.width<600);
+      assert.equal(await page.locator('#toggleSidebar').isVisible(),size.width<600);
       assert.equal(await page.locator('.conversation-shell').evaluate(el=>el.inert),false);
-      if(size.width>=680){
+      if(size.width>=600){
         const sidebar=await page.locator('#sidebar').boundingBox();
         const chat=await page.locator('.conversation-shell').boundingBox();
         assert(sidebar.width>=209 && sidebar.x+sidebar.width<=chat.x+1);

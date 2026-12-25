@@ -1,11 +1,9 @@
 import { reducedMotion } from './ui-motion.js';
 
-export function installSidebarSwipe(setOpen) {
-  if (!document.documentElement.classList.contains('mobile-device')) return;
+export function installSidebarSwipe(setOpen, wide) {
   const root = document.querySelector('#app');
   const sidebar = document.querySelector('#sidebar');
   const backdrop = document.querySelector('#sidebarBackdrop');
-  const wide = matchMedia('(min-width: 680px)');
   const isOpen = () => document.body.classList.contains('mobile-sidebar-open');
   let swipe;
 
