@@ -8,7 +8,7 @@
 
 在 Codex 首页长按并选中一条消息中的文字或代码，点「引用到输入框」。选中内容逐行加上 Markdown 引用标记，追加到当前草稿末尾，空一行后继续输入。引用不使用剪贴板，也不会自动发送。
 
-App 内的 WebUI 页面禁用双击和双指缩放。独立图片查看器仍支持缩放。
+App 内的 WebUI 页面禁用双击和双指缩放。原生图片和视频预览默认按可用区域等比居中显示，保留完整画面。图片支持双指缩放、拖动和双击放大或恢复全图。旋转或折叠屏幕时会按新窗口重新适配，保留手动缩放倍数。
 
 - 用 Xcode 打开 [CodexMobile.xcodeproj](CodexMobile.xcodeproj)，选择 CodexMobile 和 iPhone 模拟器后运行。首次构建需解析 Swift 包并初始化 iOS 运行时。模拟器和手机各自生成独立的 SSH 密钥。
 - 已实现 SSH 隧道、首次配置、双 Tab、WebView 导航与重试、基本键盘避让和文件查看。视频先下载再播放，文本最多显示前 2 MiB，Markdown 支持基础排版。HTML 预览允许 JavaScript，依赖更新后的 WebUI 服务提供 `/api/files/preview-asset`。已有服务需重启后才能读取相对资源。单个资源最大 32 MiB。

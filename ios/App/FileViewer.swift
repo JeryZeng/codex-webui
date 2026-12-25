@@ -29,7 +29,71 @@ struct RemoteFile {
     }
 }
 
-final class FileViewer: UIViewController, QLPreviewControllerDataSource, UIScrollViewDelegate {
+// The scroll view gets its final bounds after the controller's layout pass.
+// Wait for those bounds before sizing the image, including after a fold.
+private final class FittedImageScrollView: UIScrollView, UIScrollViewDelegate {
+    private let photo = UIImageView(frame: .zero)
+    private var viewport = CGSize.zero
+
+    init(_ picture: UIImage) {
+        super.init(frame: .zero)
+        contentInsetAdjustmentBehavior = .never
+        maximumZoomScale = 6
+        delegate = self
+        photo.image = picture
+        photo.contentMode = .scaleAspectFit
+        addSubview(photo)
+        let tap = UITapGestureRecognizer(target: self, action: #selector(zoom(_:)))
+        tap.numberOfTapsRequired = 2
+        addGestureRecognizer(tap)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let size = bounds.size
+        guard size != viewport, size.width > 0, size.height > 0,
+              let original = photo.image?.size, original.width > 0, original.height > 0 else { return }
+
+        let zoom = max(minimumZoomScale, min(zoomScale, maximumZoomScale))
+        let old = photo.frame.size
+        let focus = CGPoint(x: old.width > 0 ? (contentOffset.x + viewport.width / 2) / old.width : 0.5,
+                            y: old.height > 0 ? (contentOffset.y + viewport.height / 2) / old.height : 0.5)
+        viewport = size
+        setZoomScale(1, animated: false)
+        let scale = min(size.width / original.width, size.height / original.height)
+        let fitted = CGSize(width: original.width * scale, height: original.height * scale)
+        photo.frame = CGRect(origin: .zero, size: fitted)
+        contentSize = fitted
+        setZoomScale(zoom, animated: false)
+        centerPhoto()
+        contentOffset = CGPoint(
+            x: min(max(-contentInset.left, focus.x * contentSize.width - size.width / 2),
+                   contentSize.width - size.width + contentInset.right),
+            y: min(max(-contentInset.top, focus.y * contentSize.height - size.height / 2),
+                   contentSize.height - size.height + contentInset.bottom))
+    }
+
+    private func centerPhoto() {
+        let x = max(0, (bounds.width - contentSize.width) / 2)
+        let y = max(0, (bounds.height - contentSize.height) / 2)
+        contentInset = UIEdgeInsets(top: y, left: x, bottom: y, right: x)
+    }
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? { photo }
+    func scrollViewDidZoom(_ scrollView: UIScrollView) { centerPhoto() }
+
+    @objc private func zoom(_ sender: UITapGestureRecognizer) {
+        if zoomScale > 1 { setZoomScale(1, animated: true); return }
+        let p = sender.location(in: photo)
+        let size = CGSize(width: bounds.width / 3, height: bounds.height / 3)
+        zoom(to: CGRect(x: p.x - size.width / 2, y: p.y - size.height / 2,
+                        width: size.width, height: size.height), animated: true)
+    }
+}
+
+final class FileViewer: UIViewController, QLPreviewControllerDataSource {
     enum Input {
         case remote(RemoteFile)
         case inlineImage(String)
@@ -42,9 +106,7 @@ final class FileViewer: UIViewController, QLPreviewControllerDataSource, UIScrol
     private var download: Task<Void, Never>?
     private var localFile: URL?
     private var temporary: URL?
-    private var image: UIImageView?
-    private weak var imageScroll: UIScrollView?
-    private var imageViewport = CGSize.zero
+    private var image: UIImage?
     private var mode: UISegmentedControl?
     private var source: String?
     private var preview: HTMLPreview?
@@ -141,7 +203,7 @@ final class FileViewer: UIViewController, QLPreviewControllerDataSource, UIScrol
     private func share() {
         let item: Any
         if let localFile { item = localFile }
-        else if let picture = image?.image { item = picture }
+        else if let image { item = image }
         else { return }
         let sheet = UIActivityViewController(activityItems: [item], applicationActivities: nil)
         sheet.popoverPresentationController?.barButtonItem = navigationItem.rightBarButtonItem
@@ -149,20 +211,8 @@ final class FileViewer: UIViewController, QLPreviewControllerDataSource, UIScrol
     }
 
     private func displayImage(_ picture: UIImage) {
-        let scroll = UIScrollView()
-        scroll.delegate = self
-        scroll.maximumZoomScale = 6
-        let photo = UIImageView(image: picture)
-        photo.contentMode = .scaleAspectFit
-        image = photo
-        stage.fill(with: scroll)
-        imageScroll = scroll
-        scroll.contentInsetAdjustmentBehavior = .never
-        scroll.addSubview(photo)
-        view.setNeedsLayout()
-        let tap = UITapGestureRecognizer(target: self, action: #selector(zoom(_:)))
-        tap.numberOfTapsRequired = 2
-        scroll.addGestureRecognizer(tap)
+        image = picture
+        stage.fill(with: FittedImageScrollView(picture))
     }
 
     private func display(_ url: URL, file: RemoteFile) throws {
@@ -172,6 +222,7 @@ final class FileViewer: UIViewController, QLPreviewControllerDataSource, UIScrol
         } else if type?.conforms(to: .audiovisualContent) == true {
             let video = AVPlayerViewController()
             player = AVPlayer(url: url)
+            video.videoGravity = .resizeAspect
             video.player = player
             embed(video)
         } else if file.isMarkdown || file.isHTML || file.start > 0 ||
@@ -204,34 +255,6 @@ final class FileViewer: UIViewController, QLPreviewControllerDataSource, UIScrol
         addChild(child)
         stage.fill(with: child.view)
         child.didMove(toParent: self)
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        guard let scroll = imageScroll, let image else { return }
-        let size = scroll.bounds.size
-        guard size != imageViewport, size.width > 0, size.height > 0 else { return }
-        let zoom = scroll.zoomScale
-        let old = imageViewport
-        let center = CGPoint(x: old.width > 0 ? scroll.bounds.midX / (old.width * zoom) : 0.5,
-                             y: old.height > 0 ? scroll.bounds.midY / (old.height * zoom) : 0.5)
-        imageViewport = size
-        scroll.setZoomScale(1, animated: false)
-        image.frame = CGRect(origin: .zero, size: size)
-        scroll.contentSize = size
-        scroll.setZoomScale(zoom, animated: false)
-        scroll.contentOffset = CGPoint(
-            x: min(max(0, (center.x * zoom - 0.5) * size.width), size.width * (zoom - 1)),
-            y: min(max(0, (center.y * zoom - 0.5) * size.height), size.height * (zoom - 1)))
-    }
-
-    @objc private func zoom(_ sender: UITapGestureRecognizer) {
-        guard let scroll = sender.view as? UIScrollView else { return }
-        if scroll.zoomScale > 1 { scroll.setZoomScale(1, animated: true); return }
-        let p = sender.location(in: image)
-        let size = CGSize(width: scroll.bounds.width / 3, height: scroll.bounds.height / 3)
-        scroll.zoom(to: CGRect(x: p.x - size.width / 2, y: p.y - size.height / 2,
-                               width: size.width, height: size.height), animated: true)
     }
 
     @objc private func renderText() {
@@ -277,7 +300,6 @@ final class FileViewer: UIViewController, QLPreviewControllerDataSource, UIScrol
         DispatchQueue.main.async { text.scrollRangeToVisible(range) }
     }
 
-    func viewForZooming(in scrollView: UIScrollView) -> UIView? { image }
     func numberOfPreviewItems(in controller: QLPreviewController) -> Int { localFile == nil ? 0 : 1 }
     func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
         localFile! as NSURL
