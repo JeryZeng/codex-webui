@@ -23,6 +23,13 @@ try {
     const api = window.__codexWebuiDebug;
     api.state.active = { id: 'test', turns: [] };
     api.notify('turn/started', { turn: { id: 'turn', startedAtMs: Date.now() - 452000 } });
+    api.notify('item/completed', { turnId: 'turn', item: {
+      id: 'question', type: 'userMessage', content: [{ type: 'text', text: '请展示示例代码' }],
+    } });
+    api.notify('item/completed', { turnId: 'turn', item: {
+      id: 'example', type: 'agentMessage', phase: 'commentary',
+      text: '示例 Example\n\n| 名称 | 值 |\n| --- | --- |\n| 版本 | 1 |\n\n```js\nconst path = "' + 'example/'.repeat(30) + '";\n```',
+    } });
     api.notify('item/started', { turnId: 'turn', item: {
       id: 'cmd', type: 'commandExecution', command: 'bun test ' + 'path/to/a/very-long-test.ts '.repeat(10),
     } });
@@ -47,6 +54,9 @@ try {
       const hintFits = hint.getBoundingClientRect().right <= heading.right;
       hint.hidden = true;
       return {
+        sizes: ['.user-message', '.message-text p', '.message-text pre code', '.message-text td', '#prompt']
+          .map(selector => getComputedStyle(document.querySelector(selector)).fontSize),
+        conversationOverflow: document.querySelector('#conversation').scrollWidth - rect('#conversation').width,
         spinner: [spinner.offsetWidth, spinner.offsetHeight],
         previewClipped: preview.scrollWidth > preview.clientWidth,
         clockFits: rect('.turn-working time').right <= rect('.turn-working').right + 1,
@@ -61,6 +71,8 @@ try {
           heading.right <= rect('.top-actions').left && rect('.top-actions').right <= innerWidth,
       };
     });
+    assert.deepEqual(metrics.sizes, ['15px', '15px', '14px', '14px', '16px'], `Reading sizes at ${width}px`);
+    assert.ok(metrics.conversationOverflow <= 1, `Conversation overflow at ${width}px`);
     if (width === 382) assert.ok(metrics.previewClipped, 'Long command should be truncated');
     assert.ok(metrics.clockFits);
     assert.deepEqual(metrics.spinner, [14, 14], `Working spinner at ${width}px`);

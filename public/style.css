@@ -50,6 +50,15 @@ body.side-panel-open{--changes-w:340px}body.review-split-open.side-panel-open{--
 
 /* A completed turn can disclose its process without hiding the final answer. */
 :root{--codex-chat-font-size:13px;--codex-chat-code-font-size:12px;--conversation-item-gap:16px;--conversation-grouped-item-gap:4px}
+/* Keep reading sizes consistent across narrow and unfolded touch layouts. */
+html.mobile-device{--codex-chat-font-size:15px;--codex-chat-code-font-size:14px}
+.mobile-device :is(.message-text,.user-message,.question-card){line-height:1.6}
+.mobile-device :is(.thread-name,.sidebar-project-row,.question-card),.mobile-device #messageQueue>div>span{font-size:var(--codex-chat-font-size)}
+.mobile-device :is(.message-text table,.turn-working,.question-card legend,.question-card small){font-size:14px}
+.mobile-device :is(.user-message-time,.recent-thread time){font-size:12px}
+.mobile-device .command-shell-output pre{font-size:var(--codex-chat-code-font-size)}
+.mobile-device :is(.activity-output,.command-shell-output pre,.message-text pre code){line-height:21px}
+.mobile-device .prompt-editor #prompt{font-size:16px;line-height:22px}
 .turn{margin-bottom:var(--conversation-item-gap)}
 .native-turn-timeline.assistant-turn{display:flex;max-width:760px;flex-direction:column;gap:0}
 .native-turn-timeline>.assistant-body{min-width:0}
