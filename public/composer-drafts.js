@@ -1,4 +1,4 @@
-import { scopedKey, windows } from './runtime.js';
+import { scopedKey, isolated, runtime } from './runtime.js';
 // Images can exceed localStorage quotas. Keep them separate from text so an
 // edit to a caption doesn't rewrite megabytes to the device on every keypress.
 let database;
@@ -40,8 +40,8 @@ async function browserImages(key, parts) {
 // The app scopes the native store to the authenticated SSH destination.
 export function composerDrafts(input, refresh, warn, images = []) {
   const store = window.webkit?.messageHandlers?.codexDrafts;
-  const native = windows && store ? {postMessage: ({key,...rest}) =>
-    store.postMessage({key:key.replace(':', ':windows:'), ...rest})} : store;
+  const native = isolated && store ? {postMessage: ({key,...rest}) =>
+    store.postMessage({key:key.replace(':', ':' + runtime + ':'), ...rest})} : store;
   const prefix = scopedKey('codex-webui-draft:'), marker = '\u001ecodex-images:';
   let key, generation = 0, warned = false, savedImages = [];
   const edits = new Map();

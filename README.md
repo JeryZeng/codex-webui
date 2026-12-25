@@ -159,6 +159,19 @@ To browse and preview files on every Windows drive mounted under `/mnt/<letter>`
 
 Windows must allow WSL interoperability. If the installed CLI supports `app-server proxy`, WebUI can also join the Windows user's shared daemon over stdio. To test switching against an enabled instance run `node tests/runtime-switch.e2e.mjs` with `CODEX_WEBUI_TEST_URL` set to the server URL.
 
+## Remote SSH and Docker environments
+
+1. As the account running WebUI, verify the SSH host fingerprint and configure non-interactive public-key login. SSH aliases in `~/.ssh/config` work. The selected Unix host or container needs a shell, Node.js 20+, a writable `/tmp` and a signed-in Codex CLI.
+2. Open **管理远程服务器** (Manage remote servers) in the environment menu. Add a name and SSH host or alias. The SSH user, port and key filename under `~/.ssh` are optional. Test and save.
+3. Add one or more host or Docker environments. The SSH user needs permission to run `docker ps` and `docker exec` for Docker. Pick a running container or enter its name. Use the existing Codex user's account and working directory. The executable defaults to `codex` on the target PATH. The connection test checks versions and the working directory. Model access requires working credentials and connectivity.
+4. Save and select the environment from the menu. WebUI remembers the selection and keeps separate drafts and last-opened threads. Environments using the same `CODEX_HOME` share Codex history.
+
+WebUI stores connection settings on the gateway in `$XDG_CONFIG_HOME/codex-webui/servers.json` (default `~/.config/codex-webui/servers.json`, mode `0600`). Keep private keys and passwords out of the form. All authorized WebUI clients share these connections and can access files and terminals with the target account's privileges. Only grant WebUI access to trusted users.
+
+Selecting an environment streams a background service over SSH, using `docker exec -i` for containers. It listens on private Unix sockets. The gateway keeps each used connection open when the browser closes or switches environments. After an SSH disconnection it retries with backoff from 2 to 60 seconds. Tasks continue while the remote process survives. It buffers up to 64 unacknowledged notifications in memory. Terminal sessions close and commands are never automatically replayed.
+
+The remote process exits after about ten minutes without a gateway connection or active turns. Reopen the environment after restarting the gateway. Host reboots, container shutdowns or SSH session cleanup can interrupt tasks. Removing a configuration disconnects the gateway and leaves project files and history intact.
+
 ## Sending to a thread open in another client
 
 WebUI tries its own Codex process first. On a writer conflict, it checks the local daemon over the Unix socket under the same `CODEX_HOME`. If the daemon already has that thread loaded, WebUI joins it and sends directly when idle or queues the message when busy. A standalone CLI still needs to release its own lock. WebUI never deletes locks or terminates the other process.

@@ -1122,3 +1122,38 @@ html.mobile-device.mobile-wide{--sidebar-w:clamp(210px,29vw,260px)}
 .sidebar-product small{color:var(--app-link);font-size:11px;font-weight:600}
 .mobile-device:not(.mobile-wide) .sidebar-product:has(small) strong{display:none}
 .mobile-device:not(.mobile-wide) .sidebar-product small{font-size:14px}
+
+/* SSH and Docker environment picker */
+#runtimeMenu{max-height:calc(100dvh - 62px);overflow-y:auto;overscroll-behavior:contain}
+#runtimeMenu strong,#runtimeMenu button>span:not(.icon-slot),.sidebar-product small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sidebar-product small{max-width:8em}
+.mobile-device .sidebar-product small{max-width:5em}
+#runtimeMenu small,#remoteSettings small{font-size:11px;color:var(--app-text-secondary)}
+#runtimeMenu small{min-width:40px;text-align:left}
+#runtimeMenu [aria-pressed=true]::after{flex:none}
+#runtimeMenu #manageRemotes{color:var(--app-link);margin-top:4px;border-top:1px solid var(--app-border-default)}
+#remoteSettings{margin:auto;width:min(440px,calc(100vw - 24px));max-height:calc(100dvh - 32px);padding:0;background:var(--app-panel);color:var(--app-text);border:1px solid var(--app-border-default);border-radius:18px;box-shadow:0 12px 50px #0004;overscroll-behavior:contain}
+#remoteSettings::backdrop{background:#0007}
+#remoteSettings header,#remoteSettings .remote-row,#remoteSettings button{display:flex;align-items:center;gap:8px}
+#remoteSettings header{padding:8px 10px 8px 18px;position:sticky;top:0;background:var(--app-panel);border-bottom:1px solid var(--app-border-default);justify-content:space-between}
+#remoteSettings h2{font-size:16px;margin:0;font-weight:600;overflow-wrap:anywhere}
+#remoteSettings .remote-body,#remoteSettings section,#remoteSettings form{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+#remoteSettings .remote-body{padding:16px}
+#remoteSettings section{gap:2px;padding:6px;border:1px solid var(--app-border-default);border-radius:14px}
+#remoteSettings button{padding:8px 11px;border-radius:10px;min-height:40px;justify-content:center;font-size:14px;color:inherit;overflow-wrap:anywhere}
+#remoteSettings button:hover,#remoteSettings .remote-row button[aria-pressed=true]{background:var(--app-hover)}
+#remoteSettings .remote-row button{flex:1;min-width:0;padding-inline:4px}
+#remoteSettings .remote-row .remote-name,#remoteSettings .server-name{justify-content:flex-start;text-align:left;padding-left:10px}
+#remoteSettings .remote-row .remote-name{flex:1 1 auto}
+#remoteSettings .remote-row .remote-name+button{flex:none;width:56px}
+#remoteSettings .server-name small{margin-left:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#remoteSettings .server-name{font-weight:600}
+#remoteSettings p,#remoteSettings label{font-size:13px;color:var(--app-text-secondary);line-height:1.55;margin:0;overflow-wrap:anywhere}
+#remoteSettings select,#remoteSettings input{display:block;margin-top:4px;width:100%;border-radius:10px;padding:10px;background:transparent;border:1px solid var(--app-border-default);color:var(--app-text);font-size:16px}
+#remoteSettings select:focus,#remoteSettings input:focus{outline:2px solid var(--app-link)}
+#remoteSettings .remote-add,#remoteSettings [aria-pressed=true],#remoteSettings .remote-status{color:var(--app-link)}
+#remoteSettings button.primary{color:white;background:#2758d8;font-weight:500}
+#remoteSettings .remote-status:not(:empty){position:sticky;bottom:0;padding:12px 18px;background:var(--app-panel);border-top:1px solid var(--app-border-default)}
+#remoteSettings .danger,#remoteSettings .remote-status.error{color:#e76963}
+#remoteSettings [hidden]{display:none}
+#remoteSettings[aria-busy] .remote-body{pointer-events:none;opacity:.65}

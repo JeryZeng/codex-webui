@@ -9,7 +9,7 @@ const startupConfig = document.querySelector('meta[name="webui-config"]');
 if (startupConfig) {
   try {
     const runtime = JSON.parse(decodeURIComponent(startupConfig.content)).runtime;
-    const path = runtime === 'windows' ? '/ws?runtime=windows' : '/ws';
+    const path = runtime && runtime !== 'wsl' ? '/ws?runtime=' + encodeURIComponent(runtime) : '/ws';
     const socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + path);
     const pending = [];
     socket.onmessage = event => pending.push(event);

@@ -1,4 +1,4 @@
-import { runtime, windows, endpoint, preferences, pushThread, installRuntimeMenu, restoreRuntime, switchRuntime } from './runtime.js';
+import { runtime, windows, endpoint, preferences, pushThread, pushRoute, installRuntimeMenu, restoreRuntime, switchRuntime } from './runtime.js';
 const apiFetch = (path,init) => fetch(endpoint(path),init);
 import { commandSuggestions, submittedCommand, collaborationSettings, agentPath, loadAgentThreads } from './slash-commands.js';
 import { imageButton, isImageFile, maxImageBytes, readImage, userInputParts } from './user-attachments.js';
@@ -76,7 +76,13 @@ function connectSse(){
   state.transport='sse';state.connected=false;setStatus('connecting','Connecting to Codex');syncTurnWorkingIndicator();
   const events=new EventSource(endpoint('/api/events'));state.events=events;
   events.onmessage=event=>{try{handle(JSON.parse(event.data))}catch{}};
-  events.onerror=()=>{if(state.events===events){state.connected=false;setStatus('connecting','Connecting to Codex')}};
+  events.onerror=()=>{
+    if(state.events!==events)return;
+    state.connected=false;setStatus('connecting','Connecting to Codex');
+    if(runtime && runtime!=='wsl' && !windows && events.readyState===EventSource.CLOSED){
+      setTimeout(()=>{if(state.events===events){state.events=null;connectSse()}},5000);
+    }
+  };
 }
 function fallbackToSse(ws){
   if(state.transport==='sse'||(ws&&state.ws!==ws))return;
@@ -451,7 +457,7 @@ function clearConversationRuntime(){
   for(const animation of state.motion.values())animation?.destroy?.();state.items.clear();state.turns.clear();state.activities.clear();state.activityItems.clear();state.sideTasks.clear();state.dividers.clear();state.motion.clear();state.requestCards.clear();renderSideTasks()}
 // The app's existing draft bridge accepts thread: keys, scoped to this SSH
 // destination. Reserve a non-UUID key for navigation across loopback ports.
-const lastThreadKey = windows ? 'thread:@last-opened-windows' : 'thread:@last-opened';
+const lastThreadKey = 'thread:@last-opened' + (runtime && runtime !== 'wsl' ? '-' + runtime : '');
 function rememberActiveThread(id) {
   mobileState('active',id);
   if (id) preferences.setItem(ACTIVE_THREAD_STORAGE_KEY,id);
@@ -1710,12 +1716,10 @@ function mobileState(kind,threadId=state.active?.id){
 }
 window.codexMobileOpen=async({threadId,turnId,requestKey})=>{
   if(typeof threadId!=='string'||!threadId)return false;
-  const targetRuntime=threadId.startsWith('win_')?'windows':'wsl';
-  if(runtime && runtime!==targetRuntime){await switchRuntime(targetRuntime);return false}
-  if(targetRuntime==='windows'){
-    if(!windows)return false;
-    threadId=threadId.slice(4);
-  }
+  const route=pushRoute(threadId);
+  if(!route)return false;
+  if(runtime && runtime!==route.target){await switchRuntime(route.target);return false}
+  threadId=route.id;
   if(!state.connected||!threadId)return false;
   setMobileSidebarOpen(false);
   if($('#settingsDialog').open)closeSettings();
@@ -2791,6 +2795,7 @@ function boot(){
   const savedProject=preferences.getItem('codex-webui-project');
   const config=JSON.parse(decodeURIComponent(document.querySelector('meta[name="webui-config"]').content));
   state.config=config;
+  if(config.remoteError)toast(config.remoteError,10000);
   if(!preferences.getItem('codex-webui-permission-mode') && config.defaults?.permissionMode==='full-access' && state.permissionVisibility.fullAccess){
     state.permissionMode='full-access';
   }

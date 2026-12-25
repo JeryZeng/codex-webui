@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { spawn } from "node:child_process";
 import { Duplex } from "node:stream";
 import { mountPath, type windowsRuntime } from "./windows-runtime";
-import type { WebSocket } from "ws";
+import { WebSocket } from "ws";
 
 type Pending = { resolve(value: any): void; reject(error: Error): void };
 
@@ -13,7 +13,7 @@ type Pending = { resolve(value: any): void; reject(error: Error): void };
 type Windows = ReturnType<typeof windowsRuntime>;
 function openSocket(home: string, win: Windows) {
   const load = createRequire(import.meta.url);
-  const NodeWS: typeof WebSocket = load(join(dirname(load.resolve("ws/package.json")), "lib/websocket.js"));
+  const NodeWS: typeof WebSocket = typeof Bun === "undefined" ? WebSocket : load(join(dirname(load.resolve("ws/package.json")), "lib/websocket.js"));
   if (win) {
     // Codex's proxy bridges the Windows control socket to stdio. Run the
     // WebSocket handshake over these pipes, without opening a TCP listener.

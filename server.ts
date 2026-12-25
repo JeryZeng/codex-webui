@@ -1,3 +1,5 @@
+import { RemoteGateway } from "./remote-gateway";
+import { remoteNotifications, remoteTerminal, runAgent } from "./remote-agent";
 import { windowsRuntime, mountPath, drivePath, mountedFile, windowsDisplayPath } from "./windows-runtime";
 import { DaemonClient } from "./daemon-client";
 import { ThreadRouter } from "./thread-router";
@@ -48,23 +50,26 @@ import {
   toPublicAccountIdentity,
 } from "./profile-service.js";
 
+const agent = typeof Bun === "undefined";
 const host = process.env.HOST || "127.0.0.1";
 const port = Number(process.env.PORT || 8899);
 const accessToken = process.env.CODEX_WEBUI_ACCESS_TOKEN || null;
 const environmentPassword = process.env.CODEX_WEBUI_PASSWORD || null;
 const managedPasswordPath = passwordStorePath();
-let managedPassword: StoredPassword | null = environmentPassword || accessToken ? null : loadStoredPassword(managedPasswordPath);
+let managedPassword: StoredPassword | null = agent || environmentPassword || accessToken ? null : loadStoredPassword(managedPasswordPath);
 let authSecret = environmentPassword || accessToken || storedPasswordSessionSecret(managedPassword);
 let passwordSetupInProgress = false;
 const localhostOnly = host === "127.0.0.1" || host === "::1" || host === "localhost";
-const appRoot = existsSync(resolve(import.meta.dir, "public")) ? import.meta.dir : resolve(import.meta.dir, "..");
+const appRoot = agent ? process.cwd() : existsSync(resolve(import.meta.dir, "public")) ? import.meta.dir : resolve(import.meta.dir, "..");
 const publicDir = resolve(appRoot, "public");
-const ntfyTopic = process.env.CODEX_WEBUI_NTFY_TOPIC || null;
-const apns = loadAPNs(process.env);
+const ntfyTopic = !agent && process.env.CODEX_WEBUI_NTFY_TOPIC || null;
+const localPush = agent ? null : loadAPNs(process.env);
+const apns = agent ? remoteNotifications : localPush;
+const gateway = agent ? null : new RemoteGateway(appRoot,localPush);
 // Do not pass inline provider credentials to the app server or terminal.
 delete process.env.CODEX_WEBUI_APNS_PRIVATE_KEY;
 const ntfyUrl = (process.env.CODEX_WEBUI_NTFY_URL || "https://ntfy.sh").replace(/\/+$/, "");
-const windows = windowsRuntime(process.env);
+const windows = agent ? null : windowsRuntime(process.env);
 
 function readJsonBody(req: IncomingMessage, maxBytes = 256_000) {
   return new Promise<any>((resolvePromise, reject) => {
@@ -168,17 +173,17 @@ function assetVersion(path: string) {
 // review diffs and timers. Authentication, the listener and APNs are shared.
 function createBackend(win: typeof windows) {
   const homeDir = win?.roots[0] || process.env.HOME || process.cwd();
-  const projectless = !win && process.env.CODEX_WEBUI_PROJECTLESS === "true";
-  const configuredReviewRoot = !win && process.env.CODEX_WEBUI_REVIEW_ROOT || null;
+  const projectless = !agent && !win && process.env.CODEX_WEBUI_PROJECTLESS === "true";
+  const configuredReviewRoot = !agent && !win && process.env.CODEX_WEBUI_REVIEW_ROOT || null;
   if (projectless && !configuredReviewRoot) {
     throw new Error("CODEX_WEBUI_REVIEW_ROOT is required when CODEX_WEBUI_PROJECTLESS=true");
   }
   const defaultCwd = win?.roots[0] || resolve(process.env.CODEX_WEBUI_CWD || (projectless ? homeDir : appRoot));
-  const browseRoots = defaultBrowseRoots(homeDir);
+  const browseRoots = agent ? ["/"] : defaultBrowseRoots(homeDir);
   const imageRoots = [...new Set([...browseRoots, resolve(tmpdir()), resolve("/tmp")])];
   const extraFileRoots = (process.env.CODEX_WEBUI_FILE_ROOTS || "").split(delimiter).filter(isAbsolute);
   const fileRoots = [...new Set([...imageRoots, defaultCwd, ...extraFileRoots])];
-  const reviewRoots = [resolve(configuredReviewRoot || defaultCwd)];
+  const reviewRoots = agent ? ["/"] : [resolve(configuredReviewRoot || defaultCwd)];
   const display = (path: string) => win ? drivePath(path) : path;
   const mounted = (path?: string | null) => {
     if (!path) return defaultCwd;
@@ -221,6 +226,7 @@ function createBackend(win: typeof windows) {
   let seq = 1;
   let codex: ChildProcessWithoutNullStreams | null = null;
   let stdoutBuffer = "";
+  const activeTurns = new Set<string>();
   let connected = false;
   let shuttingDown = false;
   let restartTimer: ReturnType<typeof setTimeout> | null = null;
@@ -237,7 +243,7 @@ function createBackend(win: typeof windows) {
       restartTimer = setTimeout(() => { restartTimer = null; startCodex(); }, 10000);
       return;
     }
-    const child = spawn(win?.executable || "codex", ["app-server", "--stdio"], {
+    const child = spawn(win?.executable || (agent && process.env.CODEX_WEBUI_BIN) || "codex", ["app-server", "--stdio"], {
       cwd: defaultCwd,
       env: process.env,
       stdio: ["pipe", "pipe", "pipe"],
@@ -268,6 +274,7 @@ function createBackend(win: typeof windows) {
       accountLoader.invalidate();
       reviewDiffs.clear();
       requests.clear();
+      activeTurns.clear();
       turnSummaries.clear();
       threadNames.clear();
       broadcast({ type: "bridge/status", status: "disconnected", code, signal });
@@ -370,7 +377,9 @@ function createBackend(win: typeof windows) {
       if (message.method === "item/completed" && message.params?.item?.type === "fileChange") {
         recordFileChangeDiff({ ...message.params, changes: message.params.item.changes });
       }
+      if (agent && message.method === "turn/started" && p.turn?.id) activeTurns.add(p.turn.id);
       if (message.method === "turn/completed") {
+        activeTurns.delete(p.turn?.id);
         if (notify) void notifyNtfyTurnCompleted(p);
         else p.webuiNotify = false;
         source.end(p.threadId, p.turn?.id);
@@ -544,14 +553,15 @@ function createBackend(win: typeof windows) {
 
   const clientConfig = {
     home: display(homeDir), defaultCwd: display(defaultCwd), reviewRoot: display(reviewRoots[0]), projectless,
-    ...(windows ? {runtime: win ? "windows" : "wsl"} : {}),
+    runtime: win ? "windows" : "wsl",
     defaults: {
       permissionMode: process.env.CODEX_WEBUI_DEFAULT_PERMISSION_MODE === "full-access" ? "full-access" : "default",
       model: process.env.CODEX_WEBUI_DEFAULT_MODEL?.trim() || "",
       effort: process.env.CODEX_WEBUI_DEFAULT_EFFORT?.trim() || "",
     },
   };
-  function sendShell(res: ServerResponse, authenticated: boolean) {
+  function sendShell(res: ServerResponse, authenticated: boolean, overrides: object = {}) {
+    const config = {...clientConfig, hasWindows:!!windows, remotes:gateway?.store.menu(), ...overrides};
     const file = resolvePublicAsset("/", publicDir);
     if (!file) {
       res.writeHead(404);
@@ -559,7 +569,7 @@ function createBackend(win: typeof windows) {
       return;
     }
     const startup = authenticated
-      ? `<meta name="webui-config" content="${encodeURIComponent(JSON.stringify(clientConfig))}">`
+      ? `<meta name="webui-config" content="${encodeURIComponent(JSON.stringify(config))}">`
       : passwordSetupRequired() ? '<meta name="webui-setup">' : "";
     const styles = authenticated ? '<link rel="stylesheet" href="/vendor/katex/katex.min.css"><link rel="stylesheet" href="/vendor/xterm/xterm.css">' : "";
     const html = readFileSync(file, "utf8")
@@ -585,9 +595,18 @@ function createBackend(win: typeof windows) {
     let decodedPathname = url.pathname;
     try { decodedPathname = decodeURIComponent(url.pathname); } catch {}
     const appRoute = req.method === "GET" && (decodedPathname === "/" || /^\/settings(?:\/[^/]+)?\/?$/.test(decodedPathname));
-    const authenticated = isAuthorizedHttpRequest(req, authSecret);
+    const authenticated = agent || isAuthorizedHttpRequest(req, authSecret);
     if (appRoute || decodedPathname === "/" || decodedPathname === "/index.html") {
-      sendShell(res, authenticated);
+      const id = url.searchParams.get("runtime") || "";
+      const target = authenticated && gateway?.store.get(id);
+      if (target && gateway) {
+        try {
+          const {home, defaultCwd, reviewRoot} = await gateway.link(target).connect();
+          sendShell(res, true, {runtime:id,home,defaultCwd,reviewRoot,projectless:false});
+        } catch (error:any) {
+          sendShell(res, true, {runtime:id,home:"/",defaultCwd:target.env.cwd || "/",reviewRoot:"/",remoteError:error.message});
+        }
+      } else sendShell(res, authenticated);
       return;
     }
     const loginAssets = new Set(["/style.css", "/favicon.svg", "/auth-bootstrap.js", "/i18n.js", "/codex-brand.js"]);
@@ -670,9 +689,21 @@ function createBackend(win: typeof windows) {
       unauthorizedResponse(res);
       return;
     }
+    if (gateway && url.pathname === "/api/remotes") {
+      res.setHeader("cache-control","no-store");
+      res.setHeader("content-type","application/json; charset=utf-8");
+      try { gateway.store.check(); }
+      catch (error:any) { res.writeHead(503); res.end(JSON.stringify({error:error.message})); return; }
+      if (req.method === "GET") res.end(JSON.stringify({servers:gateway.store.servers}));
+      else if (req.method === "POST" && req.headers["content-type"]?.split(";")[0] === "application/json") {
+        try { res.end(JSON.stringify(await gateway.manage(await readJsonBody(req, 8192)))); }
+        catch (error:any) { res.writeHead(400); res.end(JSON.stringify({error:error.message})); }
+      } else { res.writeHead(405); res.end(); }
+      return;
+    }
     if (url.pathname === "/api/mobile/push") {
       res.setHeader("cache-control", "no-store");
-      if (!apns) { res.writeHead(404); res.end(); return; }
+      if (!localPush) { res.writeHead(404); res.end(); return; }
       if (req.method !== "PUT" && req.method !== "DELETE") {
         res.writeHead(405, { allow: "PUT, DELETE" }); res.end(); return;
       }
@@ -682,10 +713,20 @@ function createBackend(win: typeof windows) {
       let input;
       try { input = await readJsonBody(req, 2048); }
       catch { res.writeHead(400); res.end(); return; }
-      try { res.writeHead(apns.update(req.method, input)); }
+      try { res.writeHead(localPush.update(req.method, input)); }
       catch { res.writeHead(503); }
       res.end();
       return;
+    }
+    if (gateway && url.pathname.startsWith("/api/")) {
+      const target = gateway.store.get(url.searchParams.get("runtime") || "");
+      if (target) {
+        if (url.pathname.startsWith("/api/account") && (req.headers["x-forwarded-for"] || req.headers.forwarded || req.headers["x-real-ip"] ||
+            !isLocalAccountRequest(req.socket.remoteAddress,req.headers.host,req.headers["sec-fetch-site"] as string))) {
+          res.writeHead(403); res.end(); return;
+        }
+        return gateway.link(target).http(req,res,url);
+      }
     }
     if (url.pathname === "/api/events") {
       if (req.method !== "GET") {
@@ -730,7 +771,7 @@ function createBackend(win: typeof windows) {
     }
     if (url.pathname === "/api/health") {
       res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-      res.end(JSON.stringify({ ok: true, codex: connected, version: "0.2.0", apns: !!apns }));
+      res.end(JSON.stringify({ ok: true, codex: connected, version: "0.2.0", apns: agent ? process.env.CODEX_WEBUI_NOTIFY === "true" : !!apns }));
       return;
     }
     if (url.pathname === "/api/config") {
@@ -873,7 +914,7 @@ function createBackend(win: typeof windows) {
     }
     if (url.pathname === "/api/account" || url.pathname === "/api/account/avatar") {
       const proxied = Boolean(req.headers["x-forwarded-for"] || req.headers.forwarded || req.headers["x-real-ip"]);
-      if (proxied || !isLocalAccountRequest(req.socket.remoteAddress, req.headers.host, req.headers["sec-fetch-site"] as string | undefined)) {
+      if (!agent && (proxied || !isLocalAccountRequest(req.socket.remoteAddress, req.headers.host, req.headers["sec-fetch-site"] as string | undefined))) {
         res.writeHead(403, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
         res.end(JSON.stringify({ error: "Account identity is available only on localhost" }));
         return;
@@ -1028,7 +1069,7 @@ function createBackend(win: typeof windows) {
     let pathname = "";
     try { pathname = new URL(req.url || "/", "http://localhost").pathname; }
     catch { socket.destroy(); return; }
-    if ((pathname !== "/ws" && pathname !== "/terminal") || !isAuthorizedHttpRequest(req, authSecret)) {
+    if ((pathname !== "/ws" && pathname !== "/terminal") || (!agent && !isAuthorizedHttpRequest(req, authSecret))) {
       const body = JSON.stringify({ error: "Authentication required" });
       socket.end([
         "HTTP/1.1 401 Unauthorized",
@@ -1042,6 +1083,9 @@ function createBackend(win: typeof windows) {
       ].join("\r\n"));
       return;
     }
+    const url = new URL(req.url || "/", "http://localhost");
+    const remote = gateway?.store.get(url.searchParams.get("runtime") || "");
+    if (remote && gateway) { void gateway.upgrade(remote,req,socket,head,url); return; }
     const target = pathname === "/terminal" ? terminalWss : wss;
     target.handleUpgrade(req, socket, head, client => target.emit("connection", client, req));
   }
@@ -1061,7 +1105,7 @@ function createBackend(win: typeof windows) {
       const requested = url.searchParams.get("cwd");
       const cwd = win ? resolveBrowsePath(mounted(requested), win.accessRoots(), homeDir)
         : resolveTerminalCwd(requested, browseRoots, defaultCwd);
-      terminal = createTerminalSession({
+      terminal = (agent ? remoteTerminal : createTerminalSession)({
         cwd, windowsShell: win?.shell,
         cols: 100,
         rows: 24,
@@ -1118,75 +1162,93 @@ function createBackend(win: typeof windows) {
     terminalWss.close();
     terminateCodex();
   }
-  return { http, upgrade, startCodex, shutdown, terminateCodex, running: () => !!codex };
+  return { http, upgrade, startCodex, shutdown, terminateCodex, clientConfig, busy: () => activeTurns.size > 0, running: () => !!codex };
 }
 
-const local = createBackend(null);
-const nativeWindows = windows && createBackend(windows);
-function selectBackend(req: IncomingMessage) {
-  try {
-    const url = new URL(req.url || "/", "http://localhost");
-    const runtime = url.searchParams.get("runtime");
-    // Existing iOS viewers retain only path and cwd for HTML subresources.
-    // Recover drive paths on these read-only requests only.
-    if (!runtime && nativeWindows && ["/api/files/download", "/api/files/preview-asset", "/api/images/local"].includes(url.pathname)) {
-      if (["cwd","path"].some(key => {
-        const input = url.searchParams.get(key);
-        if (!input) return false;
-        try { mountPath(decodeURIComponent(input)); return true; } catch { return false; }
-      })) return nativeWindows;
-    }
-    if (runtime === "windows") return nativeWindows;
-    if (!runtime || runtime === "wsl") return local;
-  } catch {}
-  return null;
-}
-const server = createServer((req, res) => {
-  const backend = selectBackend(req);
-  if (!backend) { res.writeHead(400); res.end("Invalid or unavailable runtime"); return; }
-  return backend.http(req, res);
-});
-server.on("upgrade", (req, socket, head) => {
-  const backend = selectBackend(req);
-  if (!backend) { socket.destroy(); return; }
-  backend.upgrade(req, socket, head);
-});
+if (agent) {
+  runAgent(createBackend(null));
+} else await startGateway();
 
-const frontendBuild = await Bun.build({
-  entrypoints: [resolve(publicDir, "app.js"), resolve(publicDir, "markdown-preview.js")],
-  outdir: publicDir,
-  naming: "[name].bundle.js",
-  target: "browser",
-  minify: false,
-});
-if (!frontendBuild.success) throw new Error(`Frontend build failed: ${frontendBuild.logs.join("\n")}`);
-
-local.startCodex();
-nativeWindows?.startCodex();
-server.listen(port, host, () => {
-  console.log(`Codex WebUI listening on http://${host}:${port}`);
-  if (passwordSetupRequired()) console.warn(`[codex-webui] LAN password setup is required; the first LAN visitor will create it in ${managedPasswordPath}`);
-  if (!localhostOnly) {
-    const addresses = Object.values(networkInterfaces()).flat().filter((entry): entry is NonNullable<typeof entry> => !!entry && entry.family === "IPv4" && !entry.internal);
-    for (const entry of addresses) console.log(`LAN: http://${entry.address}:${port} (authentication required)`);
+async function startGateway() {
+  const local = createBackend(null);
+  const nativeWindows = windows && createBackend(windows);
+  function selectBackend(req: IncomingMessage) {
+    try {
+      const url = new URL(req.url || "/", "http://localhost");
+      // Existing native HTML viewers forward path and cwd but drop runtime.
+      const tagged = url.pathname === "/api/files/preview-asset" || url.pathname === "/api/files/download"
+        ? url.searchParams.get("cwd")?.match(/^webui:(r[0-9a-f]{20}):(.*)$/) : null;
+      if (tagged) {
+        if (url.searchParams.has("runtime") && url.searchParams.get("runtime") !== tagged[1]) return null;
+        url.searchParams.set("runtime",tagged[1]);
+        url.searchParams.set("cwd",tagged[2]);
+        req.url = url.pathname + url.search;
+      }
+      const runtime = url.searchParams.get("runtime");
+      if (runtime && gateway?.store.get(runtime)) return local;
+      if (runtime && /^r[0-9a-f]{20}$/.test(runtime) && url.pathname === "/") return local;
+      // Existing iOS viewers retain only path and cwd for HTML subresources.
+      // Recover drive paths on these read-only requests only.
+      if (!runtime && nativeWindows && ["/api/files/download", "/api/files/preview-asset", "/api/images/local"].includes(url.pathname)) {
+        if (["cwd","path"].some(key => {
+          const input = url.searchParams.get(key);
+          if (!input) return false;
+          try { mountPath(decodeURIComponent(input)); return true; } catch { return false; }
+        })) return nativeWindows;
+      }
+      if (runtime === "windows") return nativeWindows;
+      if (!runtime || runtime === "wsl") return local;
+    } catch {}
+    return null;
   }
-});
-
-function shutdown() {
-  local.shutdown();
-  nativeWindows?.shutdown();
-  server.closeAllConnections?.();
-  server.close(() => {
-    const check = setInterval(() => {
-      if (!local.running() && !nativeWindows?.running()) process.exit(0);
-    }, 50);
-    check.unref();
+  const server = createServer((req, res) => {
+    const backend = selectBackend(req);
+    if (!backend) { res.writeHead(400); res.end("Invalid or unavailable runtime"); return; }
+    return backend.http(req, res);
   });
-  setTimeout(() => {
-    local.terminateCodex("SIGKILL");
-    nativeWindows?.terminateCodex("SIGKILL");
-    process.exit(0);
-  }, 5000).unref();
+  server.on("upgrade", (req, socket, head) => {
+    const backend = selectBackend(req);
+    if (!backend) { socket.destroy(); return; }
+    backend.upgrade(req, socket, head);
+  });
+
+  const frontendBuild = await Bun.build({
+    entrypoints: [resolve(publicDir, "app.js"), resolve(publicDir, "markdown-preview.js")],
+    outdir: publicDir,
+    naming: "[name].bundle.js",
+    target: "browser",
+    minify: false,
+  });
+  if (!frontendBuild.success) throw new Error(`Frontend build failed: ${frontendBuild.logs.join("\n")}`);
+
+  local.startCodex();
+  nativeWindows?.startCodex();
+  server.listen(port, host, () => {
+    console.log(`Codex WebUI listening on http://${host}:${port}`);
+    if (passwordSetupRequired()) console.warn(`[codex-webui] LAN password setup is required; the first LAN visitor will create it in ${managedPasswordPath}`);
+    if (!localhostOnly) {
+      const addresses = Object.values(networkInterfaces()).flat().filter((entry): entry is NonNullable<typeof entry> => !!entry && entry.family === "IPv4" && !entry.internal);
+      for (const entry of addresses) console.log(`LAN: http://${entry.address}:${port} (authentication required)`);
+    }
+  });
+
+  function shutdown() {
+    gateway?.shutdown();
+    local.shutdown();
+    nativeWindows?.shutdown();
+    server.closeAllConnections?.();
+    server.close(() => {
+      const check = setInterval(() => {
+        if (!local.running() && !nativeWindows?.running()) process.exit(0);
+      }, 50);
+      check.unref();
+    });
+    setTimeout(() => {
+      local.terminateCodex("SIGKILL");
+      nativeWindows?.terminateCodex("SIGKILL");
+      process.exit(0);
+    }, 5000).unref();
+  }
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
 }
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);

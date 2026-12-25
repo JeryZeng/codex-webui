@@ -4,7 +4,7 @@ import { basename, relative, resolve, sep } from 'node:path';
 const skippedDirectories = new Set(['.git', '.hg', '.svn', 'node_modules', '.next', 'dist', 'build', 'coverage', '.cache', '.turbo', 'vendor']);
 
 function isInside(path, root) {
-  return path === root || path.startsWith(root + sep);
+  return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
 }
 
 export async function searchWorkspaceFiles(root, query, options = {}) {

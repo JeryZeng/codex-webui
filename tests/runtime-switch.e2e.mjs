@@ -26,7 +26,7 @@ try {
     window.__codexWebuiDebug.state.config.runtime===runtime,runtime);
   const select=async runtime=>{
     await page.tap('#productModeButton');
-    const icons=await page.locator('#runtimeMenu button svg').evaluateAll(nodes=>nodes.map(node=>{
+    const icons=await page.locator('#runtimeMenu > button[data-runtime] svg').evaluateAll(nodes=>nodes.map(node=>{
       const {x,width,height}=node.getBoundingClientRect();
       return {x,width,height};
     }));
@@ -55,6 +55,29 @@ try {
   await ready('wsl');
   await page.evaluate(()=>{void window.codexMobileOpen({threadId:'win_test-thread'})});
   await ready('windows');
+  // When the fixture provides SSH + Docker, also exercise the two remote
+  // scopes. Opt in explicitly to avoid contacting a developer's own hosts.
+  if(process.env.TEST_REMOTE_RUNTIMES==='1'){
+    const [server]=await page.evaluate(()=>window.__codexWebuiDebug.state.config.remotes);
+    const host=server.environments.find(env=>!env.docker);
+    const container=server.environments.find(env=>env.docker);
+    await page.tap('#productModeButton');
+    await page.tap('#manageRemotes');
+    await page.locator('#remoteSettings .server-name').first().waitFor();
+    await page.tap('#remoteSettings header button');
+    await select(host.id);
+    await page.fill('#prompt','SSH draft');
+    await select(container.id);
+    assert.equal(await page.inputValue('#prompt'),'');
+    await page.fill('#prompt','Docker draft');
+    await page.evaluate(()=>localStorage.clear());
+    await page.goto(base);
+    await ready(container.id);
+    await page.waitForFunction(()=>document.querySelector('#prompt').value==='Docker draft');
+    await page.evaluate(id=>{void window.codexMobileOpen({threadId:id+'_test-thread'})},host.id);
+    await ready(host.id);
+    await page.waitForFunction(()=>document.querySelector('#prompt').value==='SSH draft');
+  }
   assert.deepEqual(errors,[]);
   console.log('PASS',engine.name(),'runtime menu, draft isolation, native restore and push switching');
 } finally {

@@ -29,6 +29,13 @@ describe("workspace file mention search", () => {
     ]);
   });
 
+  test("accepts a remote project below the filesystem root", async () => {
+    const root = await fixture();
+    expect(await searchWorkspaceFiles(root, "helper", { allowedRoots: ["/"] })).toEqual([
+      { path: "src/package-helper.ts", kind: "file" },
+    ]);
+  });
+
   test("rejects roots outside the configured boundary", async () => {
     const root = await fixture();
     await expect(searchWorkspaceFiles(tmpdir(), "pack", { allowedRoots: [root] })).rejects.toThrow("outside allowed roots");
