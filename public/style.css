@@ -127,6 +127,8 @@ body.side-panel-open{--changes-w:340px}body.review-split-open.side-panel-open{--
 .activity-detail{font:inherit;color:inherit}
 .activity-output{margin:4px 0 6px 24px;padding:8px 10px;font:var(--codex-chat-code-font-size)/18px var(--mono)}
 .worked-for-divider{display:flex;align-items:center;min-width:0;min-height:32px;gap:6px;padding:4px 0;margin-bottom:4px;color:var(--app-link);font:600 var(--codex-chat-font-size)/20px var(--ui);font-variant-numeric:tabular-nums;text-align:left}
+.worked-for-divider[aria-busy=true]{opacity:.6;cursor:progress}
+.history-preview{display:contents}
 .worked-for-divider[hidden],.worked-for-divider time[hidden]{display:none}
 .worked-for-divider .activity-chevron,.worked-for-divider .activity-chevron svg{width:14px;min-width:14px;height:14px}
 .worked-for-divider time{white-space:nowrap}

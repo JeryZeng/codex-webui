@@ -1,3 +1,4 @@
+import { HistoryView } from "./thread-history-view";
 import { modelPreferences } from "./model-preferences";
 import { VoiceSessions } from "./voice-sessions";
 import { AutomationService } from "./automation-service";
@@ -344,7 +345,7 @@ function createBackend(win: typeof windows) {
     if (typeof result?.codexHome === "string") codexSessionsRoot = resolve(mounted(result.codexHome), "sessions");
     sidebarProjects.invalidate();
     connected = true;
-    broadcast({ type: "bridge/status", status: "connected", requests: requestSnapshot(), info: result });
+    broadcast({ type: "bridge/status", historyView: true, status: "connected", requests: requestSnapshot(), info: result });
   }
 
   function handleCodex(message: any, source = requests, notify = true) {
@@ -499,6 +500,13 @@ function createBackend(win: typeof windows) {
     return { servers };
   }
 
+  const historyView = new HistoryView(async (method,params) => {
+    if (method==="host/thread/live") return readLiveThread(params.threadId);
+    const page = await router.request(method,params);
+    if (params.itemsView==="full") recordTurnDataFromRpc(method,params,page);
+    return page;
+  });
+
   async function dispatchBrowserMessage(message: any, client?: WebSocket) {
     const id = message?.id;
     if (message?.type === "rpc") {
@@ -533,7 +541,8 @@ function createBackend(win: typeof windows) {
           return { type: "rpc/result", id, result: { data, nextCursor: page.nextCursor } };
         }
         let result;
-        if (message.method === "host/thread/live") result = await readLiveThread(params.threadId);
+        if (message.method === "host/thread/history") result = await historyView.request(params);
+        else if (message.method === "host/thread/live") result = await readLiveThread(params.threadId);
         else if (message.method === "host/thread/fork") {
           // Never forward a client-selected rollout path or configuration overrides.
           if (typeof params.threadId !== "string" || !params.threadId) throw new Error("Invalid thread id");
@@ -594,6 +603,7 @@ function createBackend(win: typeof windows) {
   }
 
   const clientConfig = {
+    historyView:true,
     home: display(homeDir), defaultCwd: display(defaultCwd), reviewRoot: display(reviewRoots[0]), projectless,
     runtime: win ? "windows" : "wsl",
     defaults: {
@@ -643,8 +653,8 @@ function createBackend(win: typeof windows) {
       const target = authenticated && gateway?.store.get(id);
       if (target && gateway) {
         try {
-          const {home, defaultCwd, reviewRoot} = await gateway.link(target).connect();
-          sendShell(res, true, {runtime:id,home,defaultCwd,reviewRoot,projectless:false});
+          const {home, defaultCwd, reviewRoot, historyView} = await gateway.link(target).connect();
+          sendShell(res, true, {runtime:id,home,defaultCwd,reviewRoot,projectless:false,proxyHistory:!historyView});
         } catch (error:any) {
           sendShell(res, true, {runtime:id,home:"/",defaultCwd:target.env.cwd || "/",reviewRoot:"/",remoteError:error.message});
         }
@@ -808,7 +818,7 @@ function createBackend(win: typeof windows) {
       sseClients.add(res);
       if (!agent) res.once("close", modelPreferences.watch(clientConfig.runtime,
         message => res.write("data: " + JSON.stringify(message) + "\n\n")));
-      res.write(`data: ${JSON.stringify({ type: "bridge/status", status: connected ? "connected" : "connecting", requests: requestSnapshot() })}\n\n`);
+      res.write(`data: ${JSON.stringify({ type: "bridge/status", historyView: true, status: connected ? "connected" : "connecting", requests: requestSnapshot() })}\n\n`);
       req.on("close", () => sseClients.delete(res));
       return;
     }
@@ -1194,7 +1204,7 @@ function createBackend(win: typeof windows) {
     clients.add(client);
     if (!agent) client.once("close", modelPreferences.watch(clientConfig.runtime,
       message => client.send(JSON.stringify(message))));
-    client.send(JSON.stringify({ type: "bridge/status", status: connected ? "connected" : "connecting", requests: requestSnapshot() }));
+    client.send(JSON.stringify({ type: "bridge/status", historyView: true, status: connected ? "connected" : "connecting", requests: requestSnapshot() }));
     client.on("message", (raw) => {
       try { handleClient(client, JSON.parse(String(raw))); }
       catch (error) { client.send(JSON.stringify({ type: "rpc/error", error: String(error) })); }

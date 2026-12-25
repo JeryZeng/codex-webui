@@ -1,3 +1,5 @@
+import { HistoryView } from "./thread-history-view";
+import { rpcErrorPayload } from "./public/bridge-errors.js";
 import { modelPreferences } from "./model-preferences";
 import { createHash } from "node:crypto";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
@@ -161,6 +163,32 @@ class Link {
       });
     });
   }
+  // Existing remote sessions can outlive a gateway update. Keep their
+  // writer and queue intact, projecting read-only history on this side of
+  // SSH until the agent restarts with native history support.
+  private history = new HistoryView(async (method,params) => {
+    await this.connect();
+    return new Promise((resolve,reject)=>{
+      const id=++this.seq, parts:Buffer[]=[];
+      const timer=setTimeout(()=>{
+        this.release(id);
+        reject(new Error("Remote history timed out"));
+      },30000);
+      this.streams.set(id,frame=>{
+        if (frame.kind==="head") return;
+        if (frame.kind==="data") { parts.push(Buffer.from(frame.data,"base64")); return; }
+        clearTimeout(timer);
+        try {
+          const reply=JSON.parse(Buffer.concat(parts).toString());
+          if (!reply.result) throw new Error(reply.error || "Remote history unavailable");
+          resolve(reply.result);
+        } catch (error) { reject(error); }
+      });
+      const data=Buffer.from(JSON.stringify({id,method,params})).toString("base64");
+      this.send({kind:"http",id,method:"POST",path:"/api/rpc",contentType:"application/json",data});
+    });
+  });
+
   async http(req:IncomingMessage,res:ServerResponse,url:URL) {
     if (!apiPaths.has(url.pathname)) return failure(res,"未知接口",404);
     if (!["POST","GET"].includes(req.method || "")) return failure(res,"请求方法不支持",405);
@@ -176,6 +204,20 @@ class Link {
       }
       const config = await this.connect();
       if (res.destroyed) return;
+      if (!config.historyView && url.pathname==="/api/rpc" && req.method==="POST" && bytes<32768) {
+        const call=JSON.parse(Buffer.concat(body).toString());
+        if (call.method==="host/thread/history") {
+          const reply=await this.history.request(call.params || {}).then(
+            result=>({type:"rpc/result",id:call.id,result}),
+            error=>rpcErrorPayload(call.id,error));
+          const json=JSON.stringify(reply);
+          const gzip=json.length>=16384 && req.headers["accept-encoding"]?.split(",").some(v=>v.trim()==="gzip");
+          if (gzip) res.setHeader("content-encoding","gzip");
+          res.writeHead(200,{"content-type":"application/json","cache-control":"no-store"});
+          res.end(gzip?gzipSync(json,{level:1}):json);
+          return;
+        }
+      }
       if (url.pathname === "/api/config") {
         res.writeHead(200,{"content-type":"application/json","cache-control":"no-store"});
         res.end(JSON.stringify({...config,runtime:this.target.env.id}));

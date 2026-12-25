@@ -32,6 +32,7 @@ Object.assign(ZH_CN, {
   "Only loaded messages are included.": "仅显示已加载消息中的结果。",
   "Load earlier messages": "加载更早的消息",
   "Loading earlier messages…": "正在加载更早的消息…",
+  "Could not load task details. Try again.": "加载执行过程失败，请重试",
   "Could not load earlier messages": "加载更早的消息失败，请重试",
   "Log in": "登录",
   "Log out": "退出登录",
