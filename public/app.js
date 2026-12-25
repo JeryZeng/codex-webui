@@ -1047,9 +1047,13 @@ function historyResult(page) {
 }
 async function historyPage(threadId, cursor = null, cached=null) {
   if(historyEnabled()){
-    const page=await readHistory({op:'page',threadId,cursor,stamp:cached?.stamp});
-    if(page.unchanged && cached && page.stamp===cached.stamp)
-      return historyResult({...cached,nextCursor:page.nextCursor});
+    let page=await readHistory({op:'page',threadId,cursor,stamp:cached?.stamp});
+    if(page.unchanged){
+      if(cached?.stamp && page.stamp===cached.stamp)
+        return historyResult({...cached,nextCursor:page.nextCursor});
+      // A bad preview can invalidate this cache while validation is in flight.
+      page=await readHistory({op:'page',threadId,cursor});
+    }
     if(!Array.isArray(page.data))throw new Error('Invalid conversation page');
     return historyResult(page);
   }
@@ -1066,6 +1070,7 @@ async function historyPage(threadId, cursor = null, cached=null) {
 // Detached preview nodes never own chat actions, turn IDs or draft state.
 function showCachedHistory(root,page){
   const preview=document.createElement('div');
+  const answers=new Map();
   preview.inert=true;
   preview.className='history-preview';
   preview.dataset.notice='pending';
@@ -1078,9 +1083,11 @@ function showCachedHistory(root,page){
       const body=document.createElement('div');
       body.className=user?'user-message':'message-text';
       if(user){
+        // Question replies also update the visibility of their parent turn.
+        row.append(body);
         const content=userInputParts(item.content);
         const reply=parseQuestionReply(content.text);
-        if(reply)renderQuestionReply(body,reply,new Map(),item.id);
+        if(reply)renderQuestionReply(body,reply,answers,item.id??row);
         else body.textContent=content.text;
         if(content.images.length){
           const gallery=document.createElement('div');
@@ -1088,7 +1095,6 @@ function showCachedHistory(root,page){
           for(const part of content.images)gallery.append(imageButton(part,t('Image')));
           body.prepend(gallery);
         }
-        row.append(body);
       }else{
         row.innerHTML='<div class="turn-final-slot"><div class="assistant-response"></div></div>';
         body.innerHTML=renderAssistantMarkdown(agentMessageText(item),{cwd:state.active?.cwd,t});
@@ -1282,7 +1288,14 @@ async function openThread(id,fallbackSummary=null,source='user'){
   const generation=activeThreadSyncGeneration;
   const isCurrent=()=>generation===activeThreadSyncGeneration&&threadNavigationRequestGate.isCurrent(navigationRequest);
   $('#threadReadHint').hidden=false;
-  if(cached)showCachedHistory(root,cached);
+  if(cached){
+    try{showCachedHistory(root,cached)}
+    catch{
+      cached.stamp=null;
+      previews.save(id,null);
+      root.replaceChildren(conversationNotice('Loading conversation…','pending'));
+    }
+  }
   else if(source==='recent')root.replaceChildren(conversationNotice('Loading conversation…','pending'));
   beginPending(root,()=>{
     if(provisional&&!root.childElementCount)root.append(conversationNotice('Loading conversation…','pending'));

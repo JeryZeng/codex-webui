@@ -15,9 +15,11 @@ try {
   const answer={id:'answer',type:'agentMessage',text:'Final answer',phase:'final_answer'};
   const log={type:'commandExecution',id:'command',command:'echo hello',status:'completed',aggregatedOutput:'command output'};
   const work={type:'agentMessage',id:'comment',phase:'commentary',text:'Work in progress'};
-  const compact={id:'t1',status:'completed',durationMs:8200,items:[user('ask'),user('follow-up'),answer],
+  const replyText='<send_user_message_question_reply>[{"questionItemId":"q","question":"Which mode?","answer":"Voice"}]</send_user_message_question_reply>';
+  const followup={...user('follow-up'),content:[{type:'text',text:replyText}]};
+  const compact={id:'t1',status:'completed',durationMs:8200,items:[user('ask'),followup,answer],
     process:{cursor:null,automations:[],sideTasks:[],files:false}};
-  const turn={id:'t1',status:'completed',items:[user('ask'),work,log,user('follow-up'),answer]};
+  const turn={id:'t1',status:'completed',items:[user('ask'),work,log,followup,answer]};
   const active={id:'t2',status:'inProgress',items:[user('active'),{...log,id:'running-cmd',aggregatedOutput:undefined,deferredOutput:{cursor:null}},
     {...work,id:'note',text:'Working'}]};
   let release,detailAttempts=0,hold=false,finished=false;
@@ -46,6 +48,7 @@ try {
       if(params.threadId==='running')return reply({data:[active],revision:'one'});
       if(params.threadId==='other')return reply({data:[],stamp:'other'});
       if(hold){release=()=>reply({unchanged:true,stamp:params.stamp});return}
+      if(params.stamp==='saved')return reply({unchanged:true,stamp:params.stamp});
       reply({data:[compact],stamp:'saved'});
     });
     ws.send(JSON.stringify({type:'bridge/status',historyView:true,status:'connected'}));
@@ -74,6 +77,7 @@ try {
   hold=true;
   const opening=open('chat');
   await root.locator('.history-preview').waitFor({state:'attached'});
+  assert.equal(await root.locator('.history-preview .question-reply strong').textContent(),'Voice');
   assert((await root.textContent()).includes('Final answer'));
   const cachedWidth=await root.locator('.history-preview .message-text').evaluate(el=>el.clientWidth);
   assert(cachedWidth>250,'preview must use the full message column');
@@ -81,8 +85,26 @@ try {
   release();
   assert(await opening);
   assert.equal(await root.locator('.history-preview').count(),0);
+  assert.equal(await root.locator('.question-reply strong').textContent(),'Voice');
   assert.equal(await root.locator('.turn-final-slot .message-text').count(),1);
   assert.equal(await root.locator('.turn-final-slot .message-text').evaluate(el=>el.clientWidth),cachedWidth);
+  hold=false;
+  assert(await open('other'));
+  await page.evaluate(()=>{
+    const replace=Element.prototype.replaceChildren;
+    Element.prototype.replaceChildren=function(...args){
+      if(args[0]?.classList?.contains('history-preview')){
+        Element.prototype.replaceChildren=replace;
+        throw Error('Preview unavailable');
+      }
+      return replace.apply(this,args);
+    };
+  });
+  const prior=calls.length;
+  assert(await open('chat'));
+  assert.deepEqual(calls.slice(prior).filter(x=>x.op==='page').map(x=>x.stamp),['saved',undefined]);
+  assert.equal(await root.locator('.question-reply strong').textContent(),'Voice');
+  assert.notEqual(await root.getAttribute('aria-busy'),'true');
   assert(await open('running'));
   await root.getByText('Working now',{exact:true}).waitFor();
   assert.equal(calls.filter(c=>c.op==='output').length,0);
