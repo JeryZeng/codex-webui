@@ -60,15 +60,23 @@ try {
     if(health?.codex){assert.equal(health.apns,false);break}
     await new Promise(resolve=>setTimeout(resolve,80));
   }
-  const events=await fetch(origin+'/api/events');
+  const events=await fetch(origin+'/api/events',{signal:AbortSignal.timeout(7000)});
   const reader=events.body.getReader();
-  let buffer='';
-  while(!buffer.includes('data: ')||!buffer.trim().endsWith('}')){
-    buffer+=new TextDecoder().decode((await reader.read()).value);
+  let buffer='',requestKey;
+  const decoder=new TextDecoder();
+  while(!requestKey){
+    const {value,done}=await reader.read();
+    assert(!done);
+    const lines=(buffer+decoder.decode(value,{stream:true})).split('\n');
+    buffer=lines.pop();
+    for(const line of lines){
+      if(!line.startsWith('data: '))continue;
+      const event=JSON.parse(line.slice(6));
+      const requests=event.type==='codex/request'?[event.payload]:event.requests;
+      requestKey ||= requests?.find(r=>r.id==='q')?.requestKey;
+    }
   }
-  const snapshot=JSON.parse(buffer.split('data: ')[1].split('\n')[0]);
   await reader.cancel();
-  const requestKey=snapshot.requests.find(r=>r.id==='q').requestKey;
   assert(requestKey);
   browser=await chromium.launch(launchOptions());
   const errors=[],pages=[];
@@ -171,7 +179,7 @@ try {
     pages.push(page);
   }
   const [first,second]=pages;
-  await second.locator('.question-card input[type=radio]').first().check();
+  assert.equal(await second.locator('.question-card input[type=radio]:checked').inputValue(),'Blue');
   assert.equal(await second.locator('.question-card textarea:visible').count(),1);
   await second.locator('.question-card button').click();
   assert.equal(await second.locator('.question-card').count(),1);
@@ -229,7 +237,7 @@ try {
       text:'choose',questions:[{title:'Pick a language',options:['Swift','Go']}]}
   }));
   const asyncForm=first.locator('[data-async-question] form');
-  await asyncForm.locator('input[type=radio]').first().check();
+  assert.equal(await asyncForm.locator('input[type=radio]:checked').inputValue(),'Swift');
   await asyncForm.locator('button').click();
   await first.locator('.question-reply').first().waitFor();
   await first.getByText('extra text',{exact:true}).waitFor();

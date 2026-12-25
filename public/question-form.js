@@ -36,7 +36,9 @@ export function questionForm(questions, t, respond) {
       field.append(row);
       return radio;
     }
-    for (const choice of options) option(choice.label, choice.description);
+    for (const [i, choice] of options.entries()) {
+      option(choice.label, choice.description).defaultChecked = i === 0;
+    }
     if (q.isOther || !options.length) {
       if (options.length) other = option(t('Other answer'));
       custom = document.createElement(q.isSecret ? 'input' : 'textarea');
