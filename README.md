@@ -84,6 +84,10 @@ The default bind address is localhost. Use the folder button in the composer or 
 
 To create a project folder, open its parent and select **New folder** next to **Go**. Enter a name and press Enter or click **Create**. The picker selects the new folder automatically. Click **Use this folder** to switch projects.
 
+Open **ⓘ → Scheduled** to view cloud tasks, status, and next runs for the account signed in to the selected environment. You can create, edit, pause, and resume tasks. Editing instructions preserves the existing schedule unless you select **Change schedule**. New schedules support one-time, daily, weekday, weekly, and monthly runs and default to the browser's time zone.
+
+This uses the Codex CLI's `codex_apps` automation tools and works without the desktop client. Environments sharing an account may show the same tasks. New tasks run in a new cloud chat without access to local files or the current conversation. Anyone with access to this WebUI can view and change these tasks.
+
 Use **Attach files** or paste an image into the composer to upload files up to 25 MiB each. WebUI stores them in its local `tmp/` directory and adds their paths to the draft. Uploaded files remain there until removed.
 
 Click a Markdown, text, log, or image link in a chat to preview it. Text previews show up to 512 KiB and include a link to download the complete file.

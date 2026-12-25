@@ -1202,3 +1202,39 @@ html.mobile-device.mobile-wide{--sidebar-w:clamp(210px,29vw,260px)}
 .recent-more,.recent-empty{display:block;width:100%;padding:8px 8px 8px 32px;border-radius:10px;color:var(--app-text-secondary);font-size:12px;text-align:left}
 .recent-more:hover{background:var(--app-hover);color:var(--app-text)}
 .mobile-device .recent-more{min-height:40px}
+
+/* Scheduled tasks for the account connected to this runtime. */
+.scheduled-heading{display:flex;gap:6px;align-items:center;margin-bottom:6px}
+.scheduled-heading h2{margin-right:auto;padding-bottom:0}
+#scheduleNew,#scheduleList button,#scheduleDialog button{display:inline-flex;gap:5px;align-items:center;justify-content:center;min-height:30px;padding:4px 10px;border:1px solid var(--app-border-default);border-radius:8px;color:var(--app-text);font-size:12px;font-weight:500}
+#scheduleNew .icon-slot{width:14px;height:14px}
+#scheduleNew:hover,#scheduleList button:hover,#scheduleDialog button:hover{background:var(--app-hover)}
+.scheduled-heading :disabled,#scheduleDialog :disabled{opacity:.5;cursor:default}
+#scheduleMessage:not(:empty){padding:6px 3px;font-size:12px;color:var(--app-text-secondary)}
+#scheduleList{display:grid;gap:8px}
+#scheduleList article{min-width:0;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:6px 8px;padding:11px;border:1px solid var(--app-border-default);border-radius:12px;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+#scheduleList strong{font-size:13px;font-weight:550}
+#scheduleList article>span{font-size:11px;color:var(--app-text-secondary)}
+#scheduleList .enabled{color:var(--app-link)}
+#scheduleList p,#scheduleList article>div{grid-column:1/-1;margin:0}
+#scheduleList p,#scheduleNotice{color:var(--app-text-secondary);white-space:pre-line}
+#scheduleList :is(p,div):empty,#scheduleDialog [hidden],#scheduleForm :is(p,strong,div):empty{display:none}
+#scheduleList article>div{display:flex;gap:6px;flex-wrap:wrap;margin-top:3px}
+#scheduleDialog{width:min(460px,calc(100vw - 28px));max-height:90dvh;margin:auto;padding:20px;border:1px solid var(--app-border-default);border-radius:18px;background:var(--app-panel);color:var(--app-text);box-shadow:var(--app-elevation-shadow);overflow:auto;overscroll-behavior:contain}
+#scheduleDialog::backdrop{background:#0007}
+#scheduleForm,#scheduleForm fieldset,#scheduleForm label{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;border:none;min-width:0;margin:0;padding:0;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+#scheduleForm h2{font-size:17px;margin:0}
+#scheduleForm p{margin:0}
+#scheduleForm label{gap:5px;font-weight:500}
+#scheduleForm #scheduleChange:not([hidden]){display:flex;gap:8px;align-items:center}
+#scheduleForm :is(input:not([type=checkbox]),textarea,select){width:100%;min-width:0;padding:8px 10px;border:1px solid var(--app-border-default);border-radius:8px;background:var(--app-input);color:var(--app-text);line-height:1.5;font-family:inherit;font-size:14px;font-weight:400;resize:vertical}
+#scheduleForm :focus-visible{outline:2px solid var(--app-link);outline-offset:1px}
+#scheduleError{color:var(--app-danger)}
+#scheduleForm footer{display:flex;justify-content:end;gap:8px}
+#scheduleDialog button{min-height:36px;padding:6px 16px;font-size:14px}
+#scheduleDialog #scheduleSubmit{background:var(--app-text);color:var(--app-main)}
+#scheduleForm[aria-busy=true]{opacity:.65}
+@media(pointer:coarse){
+  #scheduleDialog #scheduleForm :is(input:not([type=checkbox]),textarea,select){font-size:16px}
+  #scheduleNew,#scheduleList button,#scheduleDialog button{min-height:40px}
+}

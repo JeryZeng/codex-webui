@@ -22,7 +22,7 @@ function confirmPause(task,t) {
   });
 }
 
-export function automationCards(rpc,t,toast) {
+export function automationCards(rpc,t,toast,onChange) {
   const visible = new Set();
   const records = new WeakMap();
   const pending = new Map();
@@ -44,6 +44,7 @@ export function automationCards(rpc,t,toast) {
       try {
         if (!await confirmPause(task,t) || !card.isConnected) return;
         const result = await rpc('host/automation/pause',{turnId,id,title:task.title,updatedAt:task.updated_at,confirmed:true});
+        onChange?.();
         for (const other of visible) if (other.dataset.automationId === id) draw(other,result);
       } catch {
         toast(t('Could not verify the pause. Check the task status.'),5000);
@@ -84,6 +85,7 @@ export function automationCards(rpc,t,toast) {
   document.addEventListener('visibilitychange',refreshVisible);
   setInterval(refreshVisible,60000);
   return {
+    refreshVisible,
     observe(body,turnId) {
       for (const card of body.querySelectorAll('.automation-card[data-automation-id]')) {
         if (!isAutomationId(card.dataset.automationId)) continue;

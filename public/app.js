@@ -1,3 +1,4 @@
+import { scheduledTasks } from './scheduled-tasks.js';
 import { automationCards } from './automation-cards.js';
 import { installRecentChats } from './recent-chats.js';
 import { runtime, windows, endpoint, preferences, pushThread, pushRoute, installRuntimeMenu, restoreRuntime, switchRuntime } from './runtime.js';
@@ -123,7 +124,7 @@ function handle(message){
   if(message.type==='bridge/status'){
     if(Array.isArray(message.requests))restoreRequests(message.requests);
     if(message.status==='disconnected')restoreRequests([]);
-    if(message.status==='connected'){const shouldLoad=!state.connected;state.connected=true;setStatus('connected','Codex connected');if(shouldLoad){syncTurnWorkingIndicator();loadInitial().finally(()=>{if(state.connected)mobileState('ready')});requestTaskNotifyPermission()}}
+    if(message.status==='connected'){const shouldLoad=!state.connected;state.connected=true;setStatus('connected','Codex connected');if(shouldLoad){schedules.refresh();syncTurnWorkingIndicator();loadInitial().finally(()=>{if(state.connected)mobileState('ready')});requestTaskNotifyPermission()}}
     else{state.connected=false;setStatus('connecting','Connecting to Codex');syncTurnWorkingIndicator()}
     return;
   }
@@ -1471,7 +1472,8 @@ function upsertCompaction(item,turnId,root,live){
   }
   return row;
 }
-const taskCards = automationCards(rpc,t,toast);
+const taskCards = automationCards(rpc,t,toast,() => schedules.refresh());
+const schedules = scheduledTasks(rpc,t,taskCards.refreshVisible);
 function paintAssistant(body, text, turnId, cwd, extra=''){
   const html=renderAssistantMarkdown(text,{cwd,activities:state.activityItems.get(turnId),t});
   paintMessage(body,html+extra);
@@ -1761,7 +1763,7 @@ function onNotification(method,p){
     if (method.startsWith('item/') || method.startsWith('turn/') || method === 'serverRequest/resolved') return;
   }
   resumeFollowingBeforeUpdate();
-  if(method==='account/updated')loadAccount(true);
+  if(method==='account/updated'){schedules.reset();loadAccount(true)}
   else if(method==='thread/compacted'&&(!p.threadId||p.threadId===state.active?.id)){
     const turn=state.turns.get(p.turnId);
     const row=turn?.querySelector('.context-compaction[data-active]');
@@ -2902,6 +2904,7 @@ function refreshLocalizedRuntime(){
 }
 i18n.subscribe(refreshLocalizedRuntime);
 i18n.subscribe(renderAccountUsage);
+i18n.subscribe(schedules.refresh);
 // A resumed WKWebView can keep stale tiles for nested scrolling elements.
 // Recompose the existing conversation for one paint without moving it or
 // replacing DOM nodes, which would also lose selection and history anchors.

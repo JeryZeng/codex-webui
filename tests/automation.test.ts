@@ -75,3 +75,82 @@ test("pause submits only is_enabled=false once and reads the result back", async
   expect(calls.map(call=>call.tool)).toEqual(["automations.peek","automations.update","automations.peek"]);
   expect(calls[1].arguments).toEqual({jawbone_id:id,is_enabled:false});
 });
+
+function scheduler() {
+  let task = {...active,id:'b'.repeat(32)};
+  const calls:any[] = [];
+  let fail = false;
+  const service = new AutomationService(async (method,params:any) => {
+    if (method === "thread/start") return {thread:{id:"temp",ephemeral:true}};
+    expect(method).toBe("mcpServer/tool/call");
+    expect(params.server).toBe("codex_apps");
+    calls.push(params);
+    const args = params.arguments;
+    if (fail) return {structuredContent:{structuredContent:{success:false,automations:[]}}};
+    if (params.tool === "automations.peek") return result(task);
+    if (params.tool === "automations.create") {
+      task = {...task,...args};
+      return {structuredContent:{automation:task,success:true}};
+    }
+    expect(params.tool).toBe("automations.update");
+    task = {...task,...args,updated_at:String(Number(task.updated_at)+1)};
+    task.schedule_status = task.is_enabled ? "active" : "paused";
+    return {structuredContent:{success:true}};
+  });
+  return {service,calls,id:task.id,fail:()=>{fail=true;}};
+}
+
+const action = (name:string) => 'host/automation/'+name;
+const timing = {zone:'Asia/Shanghai',start:'2099-02-03T08:30',repeat:'weekdays'};
+const creation = {confirmed:true,title:'Reminder',prompt:'Send the summary',timing};
+
+test("only listed IDs expose editor details and the list never includes prompts",async()=>{
+  const {service,calls,id,fail}=scheduler();
+  for (const name of ["list","details","create","update"]) expect(isAllowedBrowserRpcMethod(action(name))).toBe(true);
+  await expect(service.handle(action("details"),{id})).rejects.toThrow();
+  const list=await service.handle(action("list"),{});
+  expect(calls[0].arguments).toEqual({});
+  expect(list.tasks[0].id).toBe(id);
+  expect(list.tasks[0]).not.toHaveProperty('prompt');
+  expect((await service.handle(action("details"),{id})).prompt).toBe('private');
+  service.reset();
+  await expect(service.handle(action("details"),{id})).rejects.toThrow();
+  fail();
+  await expect(service.handle(action("list"),{})).rejects.toThrow();
+});
+
+test("panel updates check the version and confirmation, then send only changed fields",async()=>{
+  const {service,calls,id}=scheduler();
+  const update = (changes:object)=>service.handle(action('update'),{id,updatedAt:'1',confirmed:true,...changes});
+  await expect(update({enabled:false})).rejects.toThrow();
+  await service.handle(action('list'),{});
+  await expect(update({confirmed:false,enabled:false})).rejects.toThrow();
+  await expect(update({updatedAt:'old',enabled:false})).rejects.toThrow();
+  await expect(update({schedule:'not allowed'})).rejects.toThrow();
+  expect(calls.every(c=>c.tool==='automations.peek')).toBe(true);
+  await update({prompt:'New content',server:'other',tool:'other'});
+  expect(calls.at(-2).arguments).toEqual({jawbone_id:id,prompt:'New content'});
+  expect(calls.at(-1).tool).toBe('automations.peek');
+  expect((await update({updatedAt:'2',enabled:false})).schedule_status).toBe('paused');
+  expect((await update({updatedAt:'3',enabled:true})).schedule_status).toBe('active');
+  expect(calls.at(-2).arguments).toEqual({jawbone_id:id,is_enabled:true});
+  await update({updatedAt:'4',timing:{...timing,repeat:'once'}});
+  expect(calls.at(-2).arguments.schedule).toBe('BEGIN:VEVENT\nDTSTART:20990203T083000\nEND:VEVENT');
+});
+
+test("create accepts future wall times in an IANA zone and verifies the returned task",async()=>{
+  const {service,calls,id}=scheduler();
+  const create = (args:object)=>service.handle(action('create'),{...creation,...args});
+  await expect(create({confirmed:false})).rejects.toThrow();
+  for (const invalid of [{zone:'invalid'}, {start:'2001-02-03T00:00'}, {start:'2099-02-31T09:00'},
+    {repeat:'daily\nEND:VEVENT'}, {zone:'America/New_York',start:'2035-03-11T02:30'}]) {
+    await expect(create({timing:{...timing,...invalid}})).rejects.toThrow();
+  }
+  expect(calls.length).toBe(0);
+  const pending=create({schedule:'bad rule',tool:'other'});
+  await expect(create({})).rejects.toThrow();
+  expect((await pending).id).toBe(id);
+  expect(calls.map(c=>c.tool)).toEqual(['automations.create','automations.peek']);
+  expect(calls[0].arguments).toEqual({title:creation.title,prompt:creation.prompt,default_timezone:timing.zone,
+    timing_mode:'exact_schedule',thread_mode:'new_chat',schedule:'BEGIN:VEVENT\nDTSTART:20990203T083000\nRRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR\nEND:VEVENT'});
+});

@@ -502,7 +502,7 @@ function createBackend(win: typeof windows) {
             .map((skill: any) => ({ name: skill.name, description: skill.shortDescription || skill.description }));
           return { type: "rpc/result", id, result: { skills } };
         }
-        if (message.method === "host/automation/read" || message.method === "host/automation/pause")
+        if (message.method.startsWith("host/automation/"))
           return {type:"rpc/result", id, result:await automations.handle(message.method,params)};
         if (message.method === "host/mcp/status") return { type: "rpc/result", id, result: await mcpStatus() };
         if (message.method === "host/threads/recent") {

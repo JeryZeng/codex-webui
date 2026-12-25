@@ -251,8 +251,13 @@ __STYLES__
         <div class="summary-row"><span class="icon-slot" data-icon="gitBranch"></span><span id="summaryBranch">Local workspace</span></div>
       </section>
       <section class="summary-section">
-        <h2 class="summary-section-title">Scheduled</h2>
-        <div class="summary-empty">Scheduled task data requires the native desktop bridge.</div>
+        <div class="scheduled-heading">
+          <h2 class="summary-section-title">Scheduled</h2>
+          <button class="icon-button" id="scheduleRefresh" title="Refresh scheduled tasks" aria-label="Refresh scheduled tasks"><span class="icon-slot" data-icon="refreshCw"></span></button>
+          <button id="scheduleNew" aria-label="New scheduled task" disabled><span class="icon-slot" data-icon="plus"></span><span>New</span></button>
+        </div>
+        <div id="scheduleMessage" role="status"></div>
+        <div id="scheduleList"></div>
       </section>
       <section class="summary-section">
         <h2 class="summary-section-title">Computer Use</h2>
@@ -279,6 +284,34 @@ __STYLES__
     <div class="bottom-panel-utility" id="bottomPanelUtility" hidden><span class="icon-slot" id="bottomPanelIcon"></span><div><h2 id="bottomPanelUtilityTitle"></h2><p id="bottomPanelDescription"></p></div><button id="bottomPanelAction" type="button" hidden></button></div>
   </section>
 </div>
+<dialog id="scheduleDialog" aria-labelledby="scheduleHeading">
+  <form id="scheduleForm">
+    <h2 id="scheduleHeading"></h2>
+    <p id="scheduleNotice"></p>
+    <strong id="scheduleTarget" data-i18n-ignore></strong>
+    <fieldset id="scheduleFields">
+      <label>Task title<input id="scheduleTitle" required maxlength="160" autocomplete="off"></label>
+      <label>Instructions<textarea id="schedulePrompt" rows="4" maxlength="16000" required></textarea></label>
+      <label id="scheduleChange"><input type="checkbox" id="scheduleReplace">Change schedule</label>
+      <fieldset id="scheduleTiming">
+        <label>Repeat<select id="scheduleRepeat" required>
+          <option value="" disabled>Choose a frequency</option>
+          <option value="once">Once</option><option value="daily">Daily</option>
+          <option value="weekdays">Weekdays</option><option value="weekly">Weekly</option>
+          <option value="monthly">Monthly</option>
+        </select></label>
+        <label>Start date and time<input type="datetime-local" id="scheduleStart" required></label>
+        <label>Time zone<input id="scheduleZone" required autocomplete="off" spellcheck="false" list="scheduleZones"></label>
+        <datalist id="scheduleZones"></datalist>
+      </fieldset>
+    </fieldset>
+    <div id="scheduleError" role="alert"></div>
+    <footer>
+      <button type="button" id="scheduleCancel">Cancel</button>
+      <button type="submit" id="scheduleSubmit"></button>
+    </footer>
+  </form>
+</dialog>
 <dialog class="folder-dialog" id="folderDialog">
   <form method="dialog" class="folder-card">
     <div class="folder-head"><div><strong>Project</strong><span>Choose where new tasks should work.</span></div><button class="icon-button" value="cancel" aria-label="Close"><span class="icon-slot" data-icon="x"></span></button></div>
