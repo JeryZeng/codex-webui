@@ -1244,6 +1244,15 @@ function previewSteer(turnId,{input,clientUserMessageId,id}){
     bubble.remove();
   };
 }
+async function steerTurn(threadId, expectedTurnId, input, clientUserMessageId = newMessageId()) {
+  const rollback = previewSteer(expectedTurnId, {input, clientUserMessageId});
+  try {
+    await rpc('turn/steer', {threadId, expectedTurnId, input, clientUserMessageId});
+  } catch (error) {
+    rollback();
+    throw error;
+  }
+}
 function claimOptimisticUser(item,root,turnId) {
   if (String(item.id).startsWith('local-')) return null;
   const content = userInputParts(item.content);
@@ -1392,16 +1401,14 @@ function upsertItem(item,turnId,root=$('#conversation'),live=true,steering){
         if(!body.isConnected||turnId!==activeTurnId())return;
         const threadId=state.active.id;
         const input=[{type:'text',text:formatQuestionReply(questions,result)}];
-        const clientUserMessageId=newMessageId();
-        const rollback=previewSteer(turnId,{input,clientUserMessageId});
         try{
-          await rpc('turn/steer',{threadId,expectedTurnId:turnId,input,clientUserMessageId});
+          await steerTurn(threadId,turnId,input);
           if(!body.isConnected||threadId!==state.active?.id)return;
           card.dataset.sent='true';
           syncAsyncQuestions(turnId);
           refreshWorkingIndicator(timeline);
           scheduleActiveThreadSync(0);
-        }catch(error){rollback();toast(t(threadInputErrorMessage(error)),5200)}
+        }catch(error){toast(t(threadInputErrorMessage(error)),5200)}
       });
       card.dataset.questionIds=JSON.stringify(questions.map(q=>q.id));
       body.append(card);
@@ -2042,6 +2049,7 @@ function handlePromptKeydown(event) {
     }
   }
   if (event.key === 'Enter' && !event.shiftKey) {
+    if (event.ctrlKey) return void submitPrompt(event, {steer:true});
     event.preventDefault();
     $('#composer').requestSubmit();
   }
@@ -2198,7 +2206,7 @@ async function prepareAttachments(files, draftIsCurrent, signal) {
 function newMessageId(){
   return crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join('-');
 }
-async function submitPrompt(event) {
+async function submitPrompt(event, {steer = false} = {}) {
   event.preventDefault();
   const input = $('#prompt'), text = input.value.trim(), turnId = activeTurnId();
   const command=submittedCommand(text);
@@ -2208,6 +2216,7 @@ async function submitPrompt(event) {
   const originThreadId = state.active?.id, draftId = composerDraftId;
   const originChanged = () => draftId !== composerDraftId || (originThreadId && state.active?.id !== originThreadId);
   const empty = !hasComposerInput();
+  if (steer && empty) return;
   if (pendingImages || (pendingAttachments && !(turnId && empty))) return;
   if (turnId && empty && originThreadId) {
     try { await rpc('turn/interrupt', {threadId:originThreadId, turnId}); }
@@ -2253,6 +2262,17 @@ async function submitPrompt(event) {
       if (originChanged()) return;
     }
     if (originThreadId && (turnId || activeTurnId() || state.active.status?.type === 'active')) {
+      if (steer) {
+        // The thread can report active before its turn ID arrives.
+        if (!turnId && !activeTurnId()) await syncActiveThread();
+        if (originChanged()) return;
+        const expectedTurnId = turnId || activeTurnId();
+        if (!expectedTurnId) throw createBridgeError('No active turn', NO_ACTIVE_TURN);
+        await steerTurn(originThreadId, expectedTurnId, parts, clientUserMessageId);
+        draft.accepted();
+        if (!originChanged()) scheduleActiveThreadSync(0);
+        return;
+      }
       // The app server also drains the queue if the turn finishes during this request.
       const params = {threadId:originThreadId, clientUserMessageId, input:parts, serviceTier};
       try { await rpc('thread/queue/add', params); }
@@ -2283,6 +2303,7 @@ async function submitPrompt(event) {
     }
   } catch (error) {
     if (originChanged()) return;
+    if (steer && bridgeErrorCode(error) === NO_ACTIVE_TURN) scheduleActiveThreadSync(0);
     if (optimisticId) {
       state.items.get(optimisticId)?.remove();
       state.items.delete(optimisticId);

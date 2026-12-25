@@ -41,6 +41,9 @@ try{
         if(window.__composerConflictMode&&payload.method==='thread/resume')return new Response(JSON.stringify({type:'rpc/error',id:payload.id,error:'thread external-thread already has an active writer',code:'thread_active_writer'}),{status:200,headers:{'content-type':'application/json'}});
         const ok = result => Response.json({type:'rpc/result',id:payload.id,result});
         const list = (window.__queue ??= []);
+        if (payload.method === 'turn/steer' && window.__rejectSteer) {
+          return Response.json({type:'rpc/error',id:payload.id,error:'Steer failed'});
+        }
         if (payload.method === 'thread/queue/list') return ok({data:list.filter(item=>item.threadId===payload.params.threadId)});
         if (payload.method === 'thread/queue/add') {
           if (window.__holdQueue) {
@@ -83,7 +86,7 @@ try{
     const prompt = document.querySelector('#prompt');
     const callsBefore = window.__composerRpcCalls.length;
     const value = prompt.value;
-    const events = [{isComposing:true}, {keyCode:229}].map(options=>{
+    const events = [{isComposing:true}, {keyCode:229}, {ctrlKey:true,isComposing:true}].map(options=>{
       const event = new KeyboardEvent('keydown', {key:'Enter', bubbles:true, cancelable:true, ...options});
       prompt.dispatchEvent(event);
       return event.defaultPrevented;
@@ -140,6 +143,33 @@ try{
   assert.equal(immediate.length, 1);
   assert.equal(immediate[0].params.expectedTurnId,'composer-turn');
   assert.notEqual(immediate[0].params.queuedSubmissionId,String(afterSteer.call.id));
+  await page.fill('#prompt','Direct update');
+  await page.press('#prompt','Control+Enter');
+  await page.waitForFunction(()=>window.__composerRpcCalls.some(c=>c.method==='turn/steer'));
+  const direct = await page.evaluate(()=>window.__composerRpcCalls.find(c=>c.method==='turn/steer').params);
+  assert.equal(direct.threadId,'composer-thread');
+  assert.equal(direct.expectedTurnId,'composer-turn');
+  assert.ok(direct.clientUserMessageId);
+  assert.deepEqual(direct.input,[{type:'text',text:'Direct update'}]);
+  assert.equal(await page.inputValue('#prompt'),'');
+  assert.equal(await preview.locator('.user-message').textContent(),'Direct update');
+  await page.evaluate(params=>window.__codexWebuiDebug.notify('item/completed',{
+    threadId:params.threadId,turnId:params.expectedTurnId,
+    item:{id:'direct',clientId:params.clientUserMessageId,type:'userMessage',content:params.input}
+  }),direct);
+  assert.equal(await preview.count(),0);
+  assert.equal(await page.locator('.user-message').filter({hasText:'Direct update'}).count(),1);
+  await page.press('#prompt','Control+Enter');
+  assert.equal(await page.evaluate(()=>window.__composerRpcCalls.some(c=>c.method==='turn/interrupt')),false);
+  await page.evaluate(()=>{window.__rejectSteer=true});
+  await page.fill('#prompt','Retry this update');
+  await page.press('#prompt','Control+Enter');
+  await page.waitForFunction(()=>document.querySelector('#toast').textContent==='Steer failed');
+  await page.evaluate(()=>{window.__rejectSteer=false});
+  assert.equal(await page.inputValue('#prompt'),'Retry this update');
+  assert.equal(await preview.count(),0);
+  assert.equal(await page.evaluate(()=>window.__composerRpcCalls.filter(c=>c.method==='thread/queue/add').length),2);
+  assert.equal(await queued.innerText(),'Change direction while this task is running.');
   await page.fill('#prompt','Keep this draft');
   await edit.click();
   await page.waitForFunction(()=>document.querySelector('#messageQueue').hidden);
@@ -226,7 +256,7 @@ try{
   assert.match(await page.locator('#toast').textContent(),/Steer unconfirmed/);
   await chooseImage();
   await page.fill('#prompt','Describe this');
-  await page.click('#sendButton');
+  await page.press('#prompt','Control+Enter');
   await page.waitForFunction(()=>document.querySelector('.user-images img')?.naturalWidth);
   const photoTime = page.locator('.user-message:has(img) + time');
   assert.match(await photoTime.textContent(), /^\d\d:\d\d$/);
