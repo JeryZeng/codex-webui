@@ -1,4 +1,4 @@
-import { readdirSync, realpathSync, statSync } from "node:fs";
+import { mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve, sep } from "node:path";
 
@@ -34,6 +34,18 @@ export function listFolders(input, allowedRoots = [resolve(input)], { includeFil
 
 export function defaultBrowseRoots(home = homedir()) {
   return [resolve(home)];
+}
+
+export function createFolder(parent, name, allowedRoots, home = homedir()) {
+  if (typeof name !== "string" || !name.trim() || name === "." || name === ".." || /[\\/\x00-\x1f]/.test(name)) {
+    throw new Error("Enter a single folder name without slashes.");
+  }
+  const path = resolveBrowsePath(parent, allowedRoots, home);
+  // Writes require a real, existing parent even if a browse-path lookup failed.
+  const canonical = realpathSync(path);
+  if (!allowedRoots.some(root => inside(canonical, realpathSync(root)))) throw new Error("outside allowed roots");
+  mkdirSync(resolve(canonical, name));
+  return { name, path: resolve(path, name) };
 }
 
 export function isDirectory(path) {

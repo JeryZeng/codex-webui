@@ -13,7 +13,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { networkInterfaces, tmpdir } from "node:os";
 import { WebSocketServer, WebSocket } from "ws";
-import { defaultBrowseRoots, isDirectory, listFolders, resolveBrowsePath } from "./folder-service.js";
+import { createFolder, defaultBrowseRoots, isDirectory, listFolders, resolveBrowsePath } from "./folder-service.js";
 import { applyReviewPatch } from "./review-service.js";
 import { ReviewDiffStore, parseReviewPatchRequest } from "./review-state.js";
 import { unifiedDiffFromFileChanges } from "./public/codex-surfaces.js";
@@ -952,6 +952,27 @@ function createBackend(win: typeof windows) {
       return;
     }
     if (url.pathname === "/api/folders") {
+      if (req.method === "POST") {
+        if (req.headers["content-type"]?.split(";")[0] !== "application/json") {
+          return sendAuthError(res, 415, "Expected JSON");
+        }
+        try {
+          const body = await readJsonBody(req, 8192);
+          if (typeof body?.path !== "string" || !body.path || (win && body.path === "/")) {
+            return sendAuthError(res, 400, "Choose a parent folder.");
+          }
+          const folder = createFolder(mounted(body.path), body.name, win?.accessRoots() ?? browseRoots, homeDir);
+          res.writeHead(201, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+          res.end(JSON.stringify({ name: folder.name, path: display(folder.path) }));
+        } catch (error: any) {
+          if (error.code === "EEXIST") return sendAuthError(res, 409, "A file or folder with this name already exists.");
+          if (["EACCES", "EPERM", "EROFS"].includes(error.code) || error.message === "outside allowed roots")
+            return sendAuthError(res, 403, "Cannot create folders here.");
+          if (error.code === "ENAMETOOLONG") return sendAuthError(res, 400, "Folder name is too long.");
+          sendAuthError(res, 400, error.code ? "Could not create folder." : error.message);
+        }
+        return;
+      }
       try {
         const workspaceRoot = url.searchParams.get("workspaceRoot");
         const allowed = win?.accessRoots() ?? browseRoots;

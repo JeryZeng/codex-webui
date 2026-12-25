@@ -83,6 +83,8 @@ http://127.0.0.1:8899
 
 默认只监听 localhost。点击 Composer 或侧栏中的文件夹按钮，即可选择 Codex 的工作目录。
 
+要新建项目目录，先打开上级目录，点击「前往」旁的「新建文件夹」，输入名称后按 Enter 或点击「创建」。新文件夹会自动选中，点击「使用此文件夹」即可切换项目。
+
 [File uploads, previews, pasting images, account usage, and the sidebar](./README.md#quick-start)
 
 ### 局域网密码

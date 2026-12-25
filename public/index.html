@@ -278,7 +278,23 @@ __STYLES__
   <form method="dialog" class="folder-card">
     <div class="folder-head"><div><strong>Project</strong><span>Choose where new tasks should work.</span></div><button class="icon-button" value="cancel" aria-label="Close"><span class="icon-slot" data-icon="x"></span></button></div>
     <button type="button" class="projectless-option" id="projectlessOption"><span class="icon-slot" data-icon="messageSquare"></span><span><strong>None</strong><small>Don't work in a project</small></span><span class="projectless-check icon-slot" data-icon="check"></span></button>
-    <div class="folder-path-row"><button type="button" class="icon-button" id="folderUp" title="Parent folder"><span class="icon-slot" data-icon="arrowUp"></span></button><input id="folderPathInput" spellcheck="false" autocomplete="off"><button type="button" class="folder-go" id="folderGo">Go</button></div>
+    <div class="folder-path-row" id="folderNavigation">
+      <button type="button" class="icon-button" id="folderUp" title="Parent folder"><span class="icon-slot" data-icon="arrowUp"></span></button>
+      <input id="folderPathInput" spellcheck="false" autocomplete="off">
+      <button type="button" class="folder-go" id="folderGo">Go</button>
+      <button type="button" class="folder-go" id="folderNew" aria-label="New folder" title="New folder" aria-controls="folderEditor" aria-expanded="false" disabled>
+        <span class="icon-slot"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M9 13h6m-3-3v6"/></svg></span>
+        <span>New folder</span>
+      </button>
+    </div>
+    <div id="folderEditor" hidden>
+      <div class="folder-path-row">
+        <input id="folderName" placeholder="Folder name" aria-label="Folder name" aria-describedby="folderError" autocomplete="off" spellcheck="false">
+        <button type="button" class="folder-confirm" id="folderCreate" disabled>Create</button>
+        <button type="button" class="icon-button" id="folderDiscard" aria-label="Cancel" title="Cancel"><span class="icon-slot" data-icon="x"></span></button>
+      </div>
+      <div role="alert" id="folderError"></div>
+    </div>
     <div class="folder-list" id="folderList"><div class="list-state">Loading folders…</div></div>
     <div class="folder-actions"><span id="folderSelection">No folder selected</span><button value="cancel" class="folder-cancel">Cancel</button><button type="button" class="folder-confirm" id="folderConfirm" disabled>Use this folder</button></div>
   </form>

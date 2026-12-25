@@ -557,7 +557,17 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 .file-preview-text{font:13px/1.55 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .file-preview-text mark{background:var(--app-selection);color:inherit}
 .folder-card{min-height:360px;max-height:min(560px,calc(100vh - 28px))}
-#folderGo{border:1px solid var(--app-border-default);background:var(--app-fog);color:var(--app-text)}
+#folderGo,#folderNew{border:1px solid var(--app-border-default);background:var(--app-fog);color:var(--app-text)}
+#folderNew{display:flex;align-items:center;gap:6px;white-space:nowrap}
+#folderNew:disabled{opacity:.45;cursor:default}
+#folderNew:enabled:hover,#folderGo:hover{background:var(--app-hover)}
+#folderError:not(:empty){padding:6px 12px;color:var(--app-danger);font-size:12px;overflow-wrap:anywhere}
+#folderName{font:inherit}
+@media(max-width:480px){
+  #folderNew{padding:0 9px}
+  #folderNew span:last-child{display:none}
+  #folderName{font-size:16px}
+}
 .dictation-control{border:0}
 .fast-control:disabled{opacity:.4;cursor:default}
 .fast-control[aria-pressed=true]{color:#fff;background:#275bce}

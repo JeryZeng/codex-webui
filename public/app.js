@@ -443,7 +443,116 @@ function closePermissionMenu(){const menu=$('#permissionMenu');menu.hidden=true;
 function togglePermissionMenu(){if($('#permissionMenu').hidden)openPermissionMenu();else closePermissionMenu()}
 function choosePermissionMode(mode){closePermissionMenu();if(mode==='full-access'&&state.permissionMode!=='full-access'){pendingFullAccessAction='select';const dialog=$('#fullAccessDialog');if(!dialog.open)dialog.showModal();return}setPermissionMode(mode)}
 let folderListRequest=0;
-async function loadFolders(path=folderBrowse.path){const list=$('#folderList'),request=++folderListRequest,finish=beginPending(list);list.innerHTML='<div class="list-state inline-pending">Loading folders…</div>';try{const response=await apiFetch(`/api/folders?path=${encodeURIComponent(path)}`),data=await response.json();if(request!==folderListRequest)return;if(!response.ok)throw new Error(data.error||'Cannot browse folder');folderBrowse={path:data.path,parent:data.parent,selected:data.path};$('#folderPathInput').value=data.path;$('#folderSelection').textContent=data.path;$('#folderConfirm').disabled=windows&&data.path==='/';$('#folderUp').disabled=!data.parent;list.innerHTML='';for(const folder of data.folders){const b=document.createElement('button');b.type='button';b.className='folder-item';b.innerHTML=`${icons.file}<span>${escapeHtml(folder.name)}</span>`;b.ondblclick=()=>loadFolders(folder.path);b.onclick=()=>{folderBrowse.selected=folder.path;$('#folderSelection').textContent=folder.path;$('#folderConfirm').disabled=false;list.querySelectorAll('.folder-item').forEach(x=>x.classList.remove('selected'));b.classList.add('selected')};list.append(b)}if(!data.folders.length)list.innerHTML='<div class="list-state">No subfolders</div>'}catch(e){if(request===folderListRequest)list.innerHTML=`<div class="list-state">${escapeHtml(e.message)}</div>`}finally{finish()}}
+function folderRow(folder) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'folder-item';
+  button.innerHTML = codexIcon('folderOpen') + '<span></span>';
+  button.lastElementChild.textContent = folder.name;
+  button.ondblclick = () => loadFolders(folder.path);
+  button.onclick = () => {
+    folderBrowse.selected = folder.path;
+    $('#folderSelection').textContent = folder.path;
+    $('#folderConfirm').disabled = false;
+    $('#folderList .selected')?.classList.remove('selected');
+    button.classList.add('selected');
+  };
+  return button;
+}
+function syncNewFolderButton() {
+  $('#folderNew').disabled = !folderBrowse.selected || (windows && folderBrowse.path === '/') ||
+    $('#folderPathInput').value !== folderBrowse.path;
+}
+async function loadFolders(path = folderBrowse.path) {
+  const list = $('#folderList'), request = ++folderListRequest, finish = beginPending(list);
+  folderBrowse.selected = null;
+  $('#folderSelection').textContent = t('No folder selected');
+  $('#folderConfirm').disabled = $('#folderNew').disabled = true;
+  list.innerHTML = '<div class="list-state inline-pending">Loading folders…</div>';
+  try {
+    const response = await apiFetch('/api/folders?path=' + encodeURIComponent(path));
+    const data = await response.json();
+    if (request !== folderListRequest) return;
+    if (!response.ok) throw new Error(data.error || 'Cannot browse folder');
+    folderBrowse = {path:data.path, parent:data.parent, selected:data.path};
+    $('#folderPathInput').value = data.path;
+    $('#folderSelection').textContent = data.path;
+    $('#folderConfirm').disabled = windows && data.path === '/';
+    $('#folderUp').disabled = !data.parent;
+    syncNewFolderButton();
+    list.replaceChildren(...data.folders.map(folderRow));
+    if (!data.folders.length) list.innerHTML = '<div class="list-state">No subfolders</div>';
+  } catch (error) {
+    if (request === folderListRequest) list.innerHTML = '<div class="list-state">' + escapeHtml(error.message) + '</div>';
+  } finally { finish(); }
+}
+function editFolderName(editing) {
+  $('#folderEditor').hidden = !editing;
+  $('#folderNew').setAttribute('aria-expanded', String(editing));
+  $('#folderNavigation').inert = $('#folderList').inert = editing;
+  $('#folderConfirm').disabled = editing;
+  $('#folderName').value = $('#folderError').textContent = '';
+  $('#folderCreate').disabled = true;
+  if ($('#folderDialog').open) (editing ? $('#folderName') : $('#folderNew')).focus();
+}
+async function createProjectFolder() {
+  const button = $('#folderCreate'), input = $('#folderName'), name = input.value.trim();
+  if (!name || button.disabled || $('#folderEditor').hidden) return;
+  const request = folderListRequest, finish = beginPending(button);
+  button.disabled = input.readOnly = $('#folderDiscard').disabled = true;
+  try {
+    const response = await apiFetch('/api/folders', {
+      method:'POST', headers:{'content-type':'application/json'},
+      body:JSON.stringify({path:folderBrowse.path, name}),
+    });
+    const folder = await response.json();
+    if (request !== folderListRequest || !$('#folderDialog').open) return;
+    if (response.ok && Array.isArray(folder.folders)) throw new Error('Restart Codex WebUI to enable folder creation.');
+    if (response.status !== 201 || !folder.path) throw new Error(folder.error || 'Could not create folder.');
+    editFolderName(false);
+    const row = folderRow(folder);
+    $('#folderList .list-state')?.remove();
+    $('#folderList').prepend(row);
+    row.click();
+    $('#folderList').scrollTop = 0;
+    $('#folderConfirm').focus();
+  } catch (error) {
+    if (request !== folderListRequest || !$('#folderDialog').open) return;
+    $('#folderError').textContent = t(error.message);
+    input.focus();
+    input.select();
+  } finally {
+    finish();
+    if (request === folderListRequest) {
+      input.readOnly = $('#folderDiscard').disabled = false;
+      button.disabled = !input.value.trim();
+    }
+  }
+}
+$('#folderPathInput').oninput = syncNewFolderButton;
+$('#folderNew').onclick = () => editFolderName(true);
+$('#folderDiscard').onclick = () => editFolderName(false);
+$('#folderCreate').onclick = createProjectFolder;
+$('#folderName').oninput = event => {
+  $('#folderError').textContent = '';
+  $('#folderCreate').disabled = !event.target.value.trim();
+};
+$('#folderName').onkeydown = event => {
+  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  void createProjectFolder();
+};
+$('#folderDialog').oncancel = event => {
+  if ($('#folderEditor').hidden) return;
+  event.preventDefault();
+  if (!$('#folderName').readOnly) editFolderName(false);
+};
+$('#folderDialog').onclose = () => {
+  if ($('#folderDialog').open) return;
+  folderListRequest++;
+  $('#folderName').readOnly = $('#folderDiscard').disabled = false;
+  editFolderName(false);
+};
 function openFolderPicker(){const dialog=$('#folderDialog');folderBrowse.selected=null;dialog.showModal();loadFolders(state.projectless?(state.config.defaultCwd||'~/projects'):($('#projectPath').textContent||'~/projects'));$('#projectlessOption').classList.toggle('selected',state.projectless)}
 async function syncWorkspaceContext(path){const requestId=workspaceContextRequestGate.next();try{const response=await apiFetch(`/api/workspace/context?cwd=${encodeURIComponent(path)}`,{cache:'no-store'}),context=await response.json();if(!response.ok)throw new Error(context.error||'Workspace context unavailable');if(!workspaceContextRequestGate.isCurrent(requestId)||state.projectless)return;state.workspaceContext=context;if(!state.active)showEmpty()}catch{if(workspaceContextRequestGate.isCurrent(requestId)&&!state.projectless){state.workspaceContext={cwd:path,project:path.split('/').filter(Boolean).at(-1)||path,environment:'Local',branch:'No branch'};if(!state.active)showEmpty()}}}
 function syncProjectControl(){const button=$('#composerProjectButton'),label=$('#composerProjectLabel');button.hidden=Boolean(state.active);label.textContent=state.projectless?'Tasks':($('#projectName').textContent||'Project')}

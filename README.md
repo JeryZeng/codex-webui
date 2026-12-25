@@ -82,6 +82,8 @@ http://127.0.0.1:8899
 
 The default bind address is localhost. Use the folder button in the composer or sidebar to select the project Codex should work in.
 
+To create a project folder, open its parent and select **New folder** next to **Go**. Enter a name and press Enter or click **Create**. The picker selects the new folder automatically. Click **Use this folder** to switch projects.
+
 Use **Attach files** or paste an image into the composer to upload files up to 25 MiB each. WebUI stores them in its local `tmp/` directory and adds their paths to the draft. Uploaded files remain there until removed.
 
 Click a Markdown, text, log, or image link in a chat to preview it. Text previews show up to 512 KiB and include a link to download the complete file.
