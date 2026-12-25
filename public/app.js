@@ -1771,13 +1771,9 @@ function upsertItem(item,turnId,root=$('#conversation'),live=true,steering,batch
       summary:joinActivityText(item.summary).trim()?item.summary:previous?.summary,
       content:joinActivityText(item.content).trim()?item.content:previous?.content,
     };
-    if(!summarizeActivity(item).active&&!activityOutput(item)){
-      const group=state.turns.get(turnId)?.querySelector(`[data-item-id="${CSS.escape(String(item.id))}"]`)?.closest('[data-agent-activity-group]');
-      if (group) removeEmptyReasoning(group);
-      state.activityItems.get(turnId)?.delete(String(item.id));
-      syncTurnProgress(turnId);
-      return;
-    }
+    // A start may never get a matching completion. Leave progress to the
+    // turn indicator until there is text to show, including during replay.
+    if(!activityOutput(item))return;
   }
   if(!batch){
     root.querySelector('#emptyState')?.remove();
@@ -1786,8 +1782,7 @@ function upsertItem(item,turnId,root=$('#conversation'),live=true,steering,batch
   // Resolve aliases before deciding whether this is a later event. The same
   // final message can arrive under different app-server and rollout IDs.
   if(item.type==='agentMessage' && !state.items.has(item.id))claimEquivalentAgentMessage(item,turnId);
-  if(live && !state.items.has(item.id) && !state.activityItems.get(turnId)?.has(String(item.id))
-      && (item.type!=='reasoning'||activityOutput(item))){
+  if(live && !state.items.has(item.id) && !state.activityItems.get(turnId)?.has(String(item.id))){
     const timeline=state.turns.get(turnId);
     const answer=timeline?.querySelector('.turn-final-slot > .assistant-response');
     if(answer){
@@ -1898,16 +1893,6 @@ function createActivityGroup(stream,itemId,standalone=false){
 }
 function canGroupActivity(node) {
   return node?.matches('[data-agent-activity-group]:not([data-standalone])') && !node.querySelector('.approval-card');
-}
-function removeEmptyReasoning(group) {
-  // Empty reasoning often arrives between two live commands. Its completion
-  // can arrive after the next command has already started in a separate group.
-  const left = group.previousElementSibling, right = group.nextElementSibling;
-  group.remove();
-  if (!canGroupActivity(left) || !canGroupActivity(right)) return;
-  left.querySelector('.activity-items').append(...right.querySelector('.activity-items').children);
-  right.remove();
-  updateActivitySummary(left);
 }
 function ensureActivity(turnId, root, itemId, standalone=false) {
   const turn = ensureTurnTimeline(turnId, root), stream = turn.querySelector('.turn-event-stream');

@@ -14,8 +14,7 @@ const reasoning=await page.evaluate(()=>{
   const reset=()=>{for(const animation of state.motion.values())animation?.destroy?.();for(const key of ['items','turns','activities','activityItems','dividers','motion'])state[key].clear();document.querySelector('#conversation').replaceChildren()};
   reset();state.active={id:'reasoning-thread',cwd:'/tmp',source:'local'};
   api.notify('item/reasoning/summaryPartAdded',{threadId:'reasoning-thread',turnId:'reasoning-turn',itemId:'reasoning-item',summaryIndex:0});
-  const startedRow=document.querySelector('[data-item-id="reasoning-item"]');
-  const started={text:startedRow?.querySelector('.activity-name')?.textContent?.trim(),visible:!!startedRow&&getComputedStyle(startedRow).display!=='none',hasLeadingIcon:!!startedRow?.querySelector('.activity-motion svg,.activity-command-icon svg'),role:startedRow?.getAttribute('role')};
+  const started = !!document.querySelector('[data-item-id="reasoning-item"]');
   api.notify('item/reasoning/summaryTextDelta',{threadId:'reasoning-thread',turnId:'reasoning-turn',itemId:'reasoning-item',summaryIndex:0,delta:'Inspecting the source'});
   const streamingRow=document.querySelector('[data-item-id="reasoning-item"]'),streamingOutput=streamingRow?.nextElementSibling;
   const streaming={text:streamingRow?.querySelector('.activity-name')?.textContent?.trim(),output:streamingOutput?.textContent?.trim(),outputVisible:streamingOutput&&getComputedStyle(streamingOutput).display!=='none',expanded:streamingRow?.classList.contains('expanded')};
@@ -101,7 +100,7 @@ const sidebar=await page.evaluate(()=>{
 console.log(JSON.stringify({reasoning,groupPersistence,reloadPersistenceBefore,reloadPersistenceAfter,threadRestore,sidebar,errors},null,2));
 await browser.close();
 
-if(reasoning.started.text!=='Thinking'||!reasoning.started.visible||reasoning.started.hasLeadingIcon||reasoning.started.role!==null)throw new Error(`Reasoning must render immediately without a leading tool icon: ${JSON.stringify(reasoning)}`);
+if(reasoning.started)throw new Error('An empty summary part must not add a Thinking row');
 if(reasoning.streaming.text!=='Thinking'||reasoning.streaming.output!=='Inspecting the source'||!reasoning.streaming.outputVisible||!reasoning.streaming.expanded)throw new Error(`Reasoning deltas must stream while thinking: ${JSON.stringify(reasoning.streaming)}`);
 if(reasoning.completed.text!=='Thought'||reasoning.completed.hasLeadingIcon||!reasoning.completed.hasChevron||reasoning.completed.role!=='button'||reasoning.completed.expanded!=='false'||!reasoning.completed.outputHidden)throw new Error(`Completed reasoning must collapse to the native Thought disclosure: ${JSON.stringify(reasoning.completed)}`);
 if(!groupPersistence.firstOpen||groupPersistence.storageValue!=='open'||!groupPersistence.restoredOpen)throw new Error(`Activity group expansion must survive reconstruction: ${JSON.stringify(groupPersistence)}`);

@@ -127,6 +127,11 @@ await page.evaluate(()=>{
   if(liveStream.children.length!==1 || !summary.textContent.includes('Running command live9') || summary.getAttribute('aria-expanded')!=='false')
     throw new Error('Empty reasoning separated live commands or opened all their rows');
   live('completed',cmd('live9'));
+  // Live starts can arrive without matching completions, even when a
+  // later snapshot already lists the same work under different IDs.
+  for (let n=0; n<8; n++) live('started',empty('orphan'+n));
+  if(liveStream.children.length!==1 || liveStream.querySelector('[data-item-id^="orphan"]'))
+    throw new Error('Empty reasoning starts piled up in the conversation');
   live('started',empty('late'));
   live('completed',cmd('live10'));
   live('completed',empty('late'));
