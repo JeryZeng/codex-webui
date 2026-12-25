@@ -36,6 +36,7 @@ const routedMethods = new Set([
 // its loaded list confirms it already has the conflicting thread.
 export class ThreadRouter {
   private routes = new Map<string, Route>();
+  private activeReaders = new Map<string, { external: boolean; until: number }>();
   private timer?: ReturnType<typeof setTimeout>;
   private delay = 1000;
   private stopped = false;
@@ -56,6 +57,24 @@ export class ThreadRouter {
   }
 
   owns(id: string) { return this.routes.has(id); }
+
+  // Read the writer's full in-memory turn, including tools that have not yet
+  // been flushed to the rollout. This must never resume or subscribe a thread.
+  async activeSnapshot(threadId: string) {
+    const reader = this.activeReaders.get(threadId);
+    if (!reader || reader.until <= Date.now() || this.owns(threadId)) return null;
+    const params = { threadId, limit: 1, sortDirection: "desc", itemsView: "full" };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const page = await Promise.race([
+        reader.external ? this.daemon.request("thread/turns/list", params) : this.local("thread/turns/list", params),
+        new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 800); }),
+      ]);
+      const turn = page?.data?.[0];
+      return turn?.status === "inProgress" && Array.isArray(turn.items) ? turn : null;
+    } catch { return null; }
+    finally { clearTimeout(timer); }
+  }
 
   forgetQueued(id: string, clientId: string) {
     const route = this.routes.get(id);
@@ -300,8 +319,14 @@ export class ThreadRouter {
     const result = method === "thread/queue/add" ? await enqueue(this.local, params) : await this.local(method, params);
     if (method === "thread/list") {
       if (!params.archived && !params.ancestorThreadId) await this.sidebarActivity(result.data || []);
+      const now = Date.now();
+      for (const [key, reader] of this.activeReaders) if (reader.until <= now) this.activeReaders.delete(key);
       for (const thread of result.data || []) {
         const route = this.routes.get(thread.id);
+        const external = thread.sidebarStatus?.type === "active";
+        if (!route && (external || thread.status?.type === "active"))
+          this.activeReaders.set(thread.id, { external, until: now + 15000 });
+        else this.activeReaders.delete(thread.id);
         if (route?.subscribed && route.status) {
           thread.status = route.status;
           thread.canAcceptDirectInput = true;

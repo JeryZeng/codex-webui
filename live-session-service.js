@@ -30,6 +30,50 @@ function contentChangeDiff(change) {
   return `${header}\n${lines.map(line => prefix + line).join("\n")}\n`;
 }
 
+function patchChanges(changes) {
+  return Object.entries(changes || {}).map(([path, change]) => ({
+    path,
+    kind: { type: change?.type || "update", move_path: change?.move_path || null },
+    diff: change?.unified_diff || contentChangeDiff(change),
+  }));
+}
+
+// Modern rollouts record the actual operations separately from the JavaScript
+// wrapper. Keep their native IDs so a later app-server snapshot updates each row.
+function rolloutTool(payload) {
+  const item = payload.item;
+  if (!item?.id) return null;
+  const active = payload.type === "item_started" || item.status === "in_progress";
+  const common = {
+    id: item.id,
+    status: active ? "inProgress" : item.status || "completed",
+    startedAtMs: payload.started_at_ms,
+    completedAtMs: payload.completed_at_ms,
+  };
+  switch (item.type) {
+    case "CommandExecution": {
+      const args = item.command;
+      const command = Array.isArray(args) ? args.join(" ") : args;
+      return { ...common, type: "commandExecution", command, cwd: item.cwd,
+        aggregatedOutput: item.aggregated_output || "", exitCode: item.exit_code,
+        commandActions: (item.parsed_cmd || []).map(action => ({
+          ...action, command: action.cmd, type: action.type === "list_files" ? "listFiles" : action.type,
+        })) };
+    }
+    case "FileChange":
+      return { ...common, type: "fileChange", changes: patchChanges(item.changes),
+        aggregatedOutput: item.stderr || item.stdout || "" };
+    case "ImageView":
+      return { ...common, type: "imageView", path: item.path };
+    case "McpToolCall":
+      return { ...common, type: "mcpToolCall", server: item.server, tool: item.tool,
+        arguments: item.arguments, result: item.result };
+    case "ContextCompaction":
+      return { ...common, type: "contextCompaction" };
+    default: return null;
+  }
+}
+
 function outputDetails(raw) {
   const text = contentText(raw);
   const marker = text.lastIndexOf("\nOutput:\n");
@@ -134,6 +178,14 @@ export function applyRolloutEvent(state, event) {
     return state;
   }
   if (!state.turn) return state;
+  if (event.type === "event_msg" && (payload.type === "item_started" || payload.type === "item_completed")
+      && payload.turn_id === state.turn.id) {
+    const tool = rolloutTool(payload);
+    if (tool) {
+      upsertItem(state, tool);
+      return state;
+    }
+  }
   if (event.type === "event_msg" && payload.type === "task_complete" && payload.turn_id === state.turn.id) {
     state.active = false;
     state.turn.status = "completed";
@@ -193,11 +245,7 @@ export function applyRolloutEvent(state, event) {
   }
   if (event.type === "event_msg" && payload.type === "patch_apply_end") {
     if (payload.turn_id && payload.turn_id !== state.turn.id) return state;
-    const changes = Object.entries(payload.changes || {}).map(([path, change]) => ({
-      path,
-      kind: { type: change?.type || "update", move_path: change?.move_path || null },
-      diff: change?.unified_diff || contentChangeDiff(change),
-    }));
+    const changes = patchChanges(payload.changes);
     if (changes.length) {
       state.patchSequence += 1;
       upsertItem(state, {
@@ -215,7 +263,7 @@ export function applyRolloutEvent(state, event) {
   if (message) { upsertItem(state, message); return state; }
   const reasoning = reasoningItem(payload);
   if (reasoning) { upsertItem(state, reasoning); return state; }
-  if (payload.type === "custom_tool_call") {
+  if (payload.type === "custom_tool_call" && !state.hasCompletedUserMessages) {
     const command = commandFromToolInput(payload.input);
     if (command) {
       const id = payload.id || payload.call_id;

@@ -244,3 +244,37 @@ test("sidebar reads external TUI activity without joining or changing the local 
   expect(calls).toEqual(["thread/list", "thread/list", "thread/list"]);
   router.close();
 });
+
+test("live snapshots read the active writer without attaching or taking notification ownership", async () => {
+  const { router, state, calls, notifications, send } = fixture();
+  const turn = { id: "turn", status: "inProgress", items: [{ type: "commandExecution", id: "exec" }] };
+  let external = true;
+  state.local = method => {
+    if (method === "thread/turns/list") return { data: [{ ...turn, id: "local" }] };
+    return { data: [{ id: "t", status: { type: external ? "notLoaded" : "active" } }] };
+  };
+  state.handler = (method, params) => {
+    if (method === "thread/list") return { data: [{ id: "t", status: { type: "active" } }] };
+    expect(params).toEqual({ threadId: "t", limit: 1, sortDirection: "desc", itemsView: "full" });
+    return { data: [turn] };
+  };
+  try {
+    await router.request("thread/list", {});
+    expect(await router.activeSnapshot("unlisted")).toBeNull();
+    expect(await router.activeSnapshot("t")).toEqual(turn);
+    turn.items.push({ type: "fileChange", id: "patch" });
+    expect((await router.activeSnapshot("t")).items).toHaveLength(2);
+    expect(router.owns("t")).toBe(false);
+    send("turn/completed", { turn: { id: "turn" } });
+    expect(notifications).toEqual([]);
+    expect(calls).toEqual(["thread/list", "thread/turns/list", "thread/turns/list"]);
+    turn.status = "interrupted";
+    expect(await router.activeSnapshot("t")).toBeNull();
+    state.handler = () => { throw new Error("daemon disconnected"); };
+    expect(await router.activeSnapshot("t")).toBeNull();
+    external = false;
+    turn.status = "inProgress";
+    await router.request("thread/list", {});
+    expect((await router.activeSnapshot("t")).id).toBe("local");
+  } finally { router.close(); }
+});

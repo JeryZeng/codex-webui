@@ -427,6 +427,8 @@ function createBackend(win: typeof windows) {
   async function readLiveThread(threadId: unknown) {
     if (typeof threadId !== "string" || !threadId) throw new Error("Invalid thread id");
     if (router.owns(threadId)) return { active: false, turn: null, lastEventAt: null };
+    const snapshot = await router.activeSnapshot(threadId);
+    if (snapshot) return { active: true, turn: snapshot, lastEventAt: null };
     let path = threadPaths.get(threadId);
     if (!path) {
       const result = await request("thread/read", { threadId, includeTurns: false });

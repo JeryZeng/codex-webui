@@ -182,3 +182,32 @@ test("retains async AgentMessage questions for display without generating a serv
     line("event_msg",{type:"item_completed",turn_id:"t",item}));
   expect(live.turn.items).toEqual([{id:"q",type:"agentMessage",text:"Choice",phase:"commentary",delivery:"async",questions:item.questions}]);
 });
+
+test("modern Windows logs replay actual tool items while the turn is running", () => {
+  const event = (item: any, type = "item_completed", turn_id = "t") =>
+    line("event_msg", { type, turn_id, item, started_at_ms: 123 });
+  const command = { type: "CommandExecution", id: "exec", command: ["pwsh", "-Command", "Get-Date"] };
+  const file = { type: "FileChange", id: "patch", changes: {
+    "D:\\demo\\a.txt": { type: "update", unified_diff: "@@ -1 +1 @@\n-old\n+new" },
+  } };
+  const prefix = line("event_msg", { type: "task_started", turn_id: "t" })
+    + event({ type: "UserMessage", id: "u", content: [] })
+    + line("response_item", { type: "custom_tool_call", id: "wrapper", input: 'tools.exec_command({cmd:"Get-Date"})' })
+    + event(command, "item_started");
+  expect(parseRollout(prefix).turn.items[1]).toMatchObject({ id: "exec", status: "inProgress" });
+  const state = parseRollout(prefix
+    + event({ ...command, status: "completed", aggregated_output: "today", exit_code: 0 })
+    + event({ ...command, id: "other" }, "item_completed", "other-turn")
+    + event(file) + event(file)
+    + event({ type: "ImageView", id: "image", path: "D:\\demo\\image.png" })
+    + event({ type: "McpToolCall", id: "tool", server: "example", tool: "list" }));
+  expect(state.active).toBe(true);
+  expect(state.turn.items.map((i: any) => i.id)).toEqual(["u", "exec", "patch", "image", "tool"]);
+  expect(state.turn.items[1]).toMatchObject({ type: "commandExecution", command: "pwsh -Command Get-Date",
+    startedAtMs: 123, status: "completed", exitCode: 0, aggregatedOutput: "today" });
+  expect(state.turn.items[2]).toMatchObject({ type: "fileChange", changes: [
+    { path: "D:\\demo\\a.txt", diff: "@@ -1 +1 @@\n-old\n+new" },
+  ] });
+  expect(state.turn.items[3].type).toBe("imageView");
+  expect(state.turn.items[4].type).toBe("mcpToolCall");
+});
