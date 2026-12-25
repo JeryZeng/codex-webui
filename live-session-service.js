@@ -1,4 +1,30 @@
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import { open } from "node:fs/promises";
+
+// thread/read omits the context meter. Read only a bounded tail on open,
+// even if the full rollout contains hundreds of megabytes of images.
+export async function readLatestTokenUsage(path) {
+  const file = await open(path, "r");
+  try {
+    const { size } = await file.stat();
+    const buffer = Buffer.alloc(Math.min(size, 1024 * 1024));
+    const start = size - buffer.length;
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, start);
+    const lines = buffer.toString("utf8", 0, bytesRead).split("\n");
+    for (let i = lines.length - 1; i >= (start ? 1 : 0); i--) {
+      if (!lines[i].includes('"token_count"')) continue;
+      let event;
+      try { event = JSON.parse(lines[i]); } catch { continue; }
+      if (event?.type !== "event_msg" || event.payload?.type !== "token_count") continue;
+      const info = event.payload.info;
+      const modelContextWindow = info?.model_context_window;
+      const totalTokens = info?.last_token_usage?.total_tokens;
+      if (Number.isFinite(modelContextWindow) && modelContextWindow > 0 && Number.isFinite(totalTokens) && totalTokens >= 0)
+        return { modelContextWindow, last: { totalTokens } };
+    }
+    return null;
+  } finally { await file.close(); }
+}
 
 function contentText(content) {
   if (typeof content === "string") return content;

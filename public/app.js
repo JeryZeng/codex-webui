@@ -201,11 +201,38 @@ function updateAccountUsage(limits){
   scheduleAccountUsageRefresh(30000);
 }
 const weekly=$('#composerWeekly'), weeklyDetails=$('#weeklyDetails');
-let weeklyPinned=false;
+let weeklyPinned=false,weeklyResetAt=0,weeklyResetLabel='',weeklyCountdownTimer;
+function updateWeeklyCountdown(){
+  clearTimeout(weeklyCountdownTimer);
+  if(weeklyDetails.hidden||document.hidden)return;
+  const lines=[weekly.getAttribute('aria-label')];
+  if(weeklyResetAt){
+    lines.push(weeklyResetLabel);
+    const ms=weeklyResetAt-Date.now();
+    const minutes=Math.floor(ms/60000);
+    const days=Math.floor(minutes/1440),hours=Math.floor(minutes/60)%24;
+    if(ms>0){
+      const duration=[
+        days>0&&t('{n}d',{n:days}),
+        hours>0&&t('{n}h',{n:hours}),
+        minutes%60>0&&t('{n}m',{n:minutes%60}),
+        minutes===0&&t('{n}s',{n:Math.ceil(ms/1000)}),
+      ].filter(Boolean).join(' ');
+      lines.push(t('Resets in {duration}',{duration}));
+      const delay=minutes>0 ? ms%60000+1 : (ms%1000||1000);
+      weeklyCountdownTimer=setTimeout(()=>{
+        if(Date.now()>=weeklyResetAt)scheduleAccountUsageRefresh(0);
+        updateWeeklyCountdown();
+      },delay);
+    }else lines.push(t('Waiting for quota update'));
+  }
+  weeklyDetails.textContent=lines.join('\n');
+}
 function showWeeklyDetails(open,pinned=false){
   weeklyPinned=pinned;
   weeklyDetails.hidden=!open;
   weekly.setAttribute('aria-expanded',String(open));
+  updateWeeklyCountdown();
 }
 weekly.addEventListener('pointerenter',event=>{
   if(event.pointerType==='mouse'&&!weeklyPinned)showWeeklyDetails(true);
@@ -252,7 +279,10 @@ function renderAccountUsage(){
       weekly.style.setProperty('--weekly-percent',remaining);
       const detail=t('Weekly: {percent} left',{percent:value});
       weekly.setAttribute('aria-label',detail);
-      weeklyDetails.textContent=reset?detail+'\n'+reset:detail;
+      weeklyResetAt=time?resetAt.getTime():0;
+      weeklyResetLabel=reset;
+      if(weeklyDetails.hidden)weeklyDetails.textContent='';
+      updateWeeklyCountdown();
     }
   }
   usage.hidden=!limits.length;
@@ -966,6 +996,7 @@ async function openThread(id,fallbackSummary=null,source='user'){
     root.append(conversationNotice('Loading conversation…','pending'));
   });
   try{
+    const previousUsage=state.tokenUsage.get(id);
     const result=await readOpeningPage(id);
     if(!isCurrent())return false;
     const latest=state.threads.find(item=>item.id===id);
@@ -977,6 +1008,11 @@ async function openThread(id,fallbackSummary=null,source='user'){
     resetActiveThreadSync();
     if(!provisional)prepareThread(thread);
     state.active=thread;
+    // A newer tokenUsage notification may have arrived while reading history.
+    if(state.tokenUsage.get(id)===previousUsage&&contextUsageValue(thread.tokenUsage)){
+      state.tokenUsage.set(id,thread.tokenUsage);
+      renderContextUsage();
+    }
     rememberActiveThread(thread.id);
     renderHeader();
     if(!provisional)syncSidebarSelection(true);
@@ -2692,6 +2728,7 @@ function resumeConversation() {
   });
 }
 document.addEventListener('visibilitychange',()=>{
+  updateWeeklyCountdown();
   if(document.visibilityState==='visible'){
     scheduleAccountUsageRefresh();
     resumeConversation();

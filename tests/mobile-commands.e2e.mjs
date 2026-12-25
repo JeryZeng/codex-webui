@@ -27,7 +27,8 @@ try {
       const results={
         'account/rateLimits/read':{rateLimitsByLimitId:{codex:limits}},
         'thread/list':{data:params?.ancestorThreadId==='old'?agents:[thread]},
-        'thread/read':{thread:params?.threadId===agent.id?agent:{...thread,id:params?.threadId}},
+        'thread/read':{thread:params?.threadId===agent.id?agent:{...thread,id:params?.threadId,
+          tokenUsage:{modelContextWindow:200000,last:{totalTokens:80000}}}},
         'thread/resume':{thread},
         'thread/turns/list':{data:[]},
         'host/thread/fork':{thread:{...thread,id:'fork'}},
@@ -55,6 +56,7 @@ try {
   const choose=id=>page.locator('[data-autocomplete-id="'+id+'"]').tap();
   const open=()=>page.evaluate(()=>window.__codexWebuiDebug.openThread('old'));
   await open();
+  assert.match(await page.locator('#contextUsage').getAttribute('aria-label'),/40%/);
   const fast=page.locator('#fastButton');
   const waitFast=enabled=>page.waitForSelector('#fastButton:enabled[aria-pressed="'+enabled+'"]');
   await waitFast(false);
@@ -78,6 +80,17 @@ try {
   await details.waitFor();
   assert.match(await details.innerText(),/82%.*\n.*2027-01-01 01:02/);
   assert.equal(await percentage(),'82');
+  const pushReset=seconds=>page.evaluate(seconds=>{
+    window.__codexWebuiDebug.notify('account/rateLimits/updated',{rateLimits:{limitId:'codex',
+      primary:{windowDurationMins:10080,usedPercent:18,resetsAt:Date.now()/1000+seconds}}});
+  },seconds);
+  await pushReset(86400+7200+210);
+  assert.match(await details.innerText(),/1 ?(天|d) 2 ?(小时|h) 3 ?(分钟|m)/);
+  limits={primary:{windowDurationMins:10080,usedPercent:0,resetsAt:Date.now()/1000+604800}};
+  await pushReset(2);
+  await page.waitForFunction(()=>/1 ?(秒|s)$/.test(document.querySelector('#weeklyDetails').textContent));
+  await page.waitForFunction(()=>document.querySelector('#weeklyDetails').textContent.includes('100%'));
+  assert.equal(await percentage(),'100');
   await weekly.tap();
   await details.waitFor({state:'hidden'});
   limits={secondary:{windowDurationMins:10080,usedPercent:57,resetsAt:null}};

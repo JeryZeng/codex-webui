@@ -22,7 +22,7 @@ import { searchWorkspaceFiles } from "./file-search.js";
 import { resolveLocalFile, resolvePreviewAsset } from "./file-service.js";
 import { resolveLocalImage } from "./image-service.js";
 import { createSidebarProjects } from "./sidebar-projects.js";
-import { LiveSessionStore } from "./live-session-service.js";
+import { LiveSessionStore, readLatestTokenUsage } from "./live-session-service.js";
 import { DaemonRequests, PendingRequests } from "./pending-requests";
 import { loadAPNs } from "./apns-service";
 import {
@@ -424,6 +424,11 @@ function createBackend(win: typeof windows) {
     }
   }
 
+  function sessionFile(path: string) {
+    const child = relative(codexSessionsRoot, resolve(mounted(path)));
+    return child && !child.startsWith("..") ? resolveSafeRegularFile(codexSessionsRoot, child) : null;
+  }
+
   async function readLiveThread(threadId: unknown) {
     if (typeof threadId !== "string" || !threadId) throw new Error("Invalid thread id");
     if (router.owns(threadId)) return { active: false, turn: null, lastEventAt: null };
@@ -436,8 +441,7 @@ function createBackend(win: typeof windows) {
       path = threadPaths.get(threadId);
     }
     if (!path) return { active: false, turn: null, lastEventAt: null };
-    const child = relative(codexSessionsRoot, resolve(mounted(path)));
-    const safePath = child && !child.startsWith("..") ? resolveSafeRegularFile(codexSessionsRoot, child) : null;
+    const safePath = sessionFile(path);
     if (!safePath) throw new Error("Thread rollout is outside the Codex sessions directory");
     return liveSessions.read(safePath);
   }
@@ -505,6 +509,13 @@ function createBackend(win: typeof windows) {
           }
         }
         recordThreadPathsFromRpc(result);
+        if (message.method === "thread/read" && result.thread?.path && !result.thread.tokenUsage) {
+          try {
+            const path = sessionFile(result.thread.path);
+            const usage = path && await readLatestTokenUsage(path);
+            if (usage) result.thread.tokenUsage = usage;
+          } catch { /* A missing or rotated rollout must not block opening a conversation. */ }
+        }
         recordReviewDiffsFromRpc(message.method, params, result);
         return { type: "rpc/result", id, result };
       } catch (error) {

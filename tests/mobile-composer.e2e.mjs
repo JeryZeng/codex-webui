@@ -45,7 +45,7 @@ try {
         const weekly=rect('#composerWeekly'),ring=rect('.weekly-badge svg'),value=rect('.weekly-label');
         const buttons=controls.filter(box=>box.width>20);
         return {
-          weeklyFits:weekly.top>=row.top && weekly.bottom<=row.bottom && ring.width===ring.height &&
+          weeklyFits:(newChat||rect('#contextUsage').width>0) && weekly.top>=row.top && weekly.bottom<=row.bottom && ring.width===ring.height &&
             ring.width>=12 && ring.right<value.left && value.right<=weekly.right,
           fits:controls.every((box,i)=>box.left>=row.left && box.right<=row.right+0.1 &&
             (!i || controls[i-1].right<=box.left+0.1)),

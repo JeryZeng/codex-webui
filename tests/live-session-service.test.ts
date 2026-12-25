@@ -2,11 +2,25 @@ import { describe, expect, test } from "bun:test";
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { LiveSessionStore, parseRollout } from "../live-session-service.js";
+import { LiveSessionStore, parseRollout, readLatestTokenUsage } from "../live-session-service.js";
 
 const line = (type: string, payload: any, timestamp = "2026-08-11T06:26:25.000Z") => JSON.stringify({ timestamp, type, payload }) + "\n";
 
 describe("Desktop-style live session reader", () => {
+  test("restores only the latest context count, skipping truncated records and cumulative usage", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "codex-context-"));
+    const path = join(directory, "rollout.jsonl");
+    const usage = (count: number) => line("event_msg", {type:"token_count",info:{
+      model_context_window:200000, last_token_usage:{total_tokens:count}, total_token_usage:{total_tokens:900000}
+    }});
+    try {
+      writeFileSync(path, usage(1000) + line("response_item",{content:"a".repeat(1100000)}));
+      expect(await readLatestTokenUsage(path)).toBeNull();
+      appendFileSync(path,usage(3000)+usage(80000)+line("event_msg",{type:"token_count",info:null})+'{"type":"token_count"');
+      expect(await readLatestTokenUsage(path)).toEqual({modelContextWindow:200000,last:{totalTokens:80000}});
+    } finally { rmSync(directory,{recursive:true,force:true}); }
+  });
+
   test("reconstructs an active CLI command and its available output", () => {
     const input = [
       line("event_msg", { type: "task_started", turn_id: "turn-1", started_at: 10 }),

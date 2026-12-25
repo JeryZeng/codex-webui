@@ -582,7 +582,6 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
   .image-viewer-original{padding-inline:7px}
 }
 @media(max-width:420px){.composer-dock{padding-top:4px}}
-@media(max-width:360px){.context-usage{display:none}}
 @media(max-width:350px){.composer-footer:has(.weekly-control:not([hidden])){padding-inline:4px;gap:2px}}
 
 /* Measure the available row, including when the conversation sidebar is docked. */
@@ -636,7 +635,7 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
   }
 }
 @container composer-tools (max-width:260px){
-  .context-usage,.model-trigger .chevron{display:none}
+  .model-trigger .chevron{display:none}
   .composer-project-control:not([hidden]) ~ .model-picker #effortLabel{display:none}
 }
 
