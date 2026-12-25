@@ -582,7 +582,8 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
         if (message.method === "host/traffic" && client) {
           const writer = clients.get(client);
           writer?.flush();
-          return {type:"rpc/result",id,result:{...writer?.stats,...(direct ? {remote:daemon.traffic} : {})}};
+          const remote = direct && {...daemon.traffic, skippedSnapshots:historyView.skippedSnapshots};
+          return {type:"rpc/result",id,result:{...writer?.stats,remote}};
         }
         if (message.method === "host/traffic") throw Error("WebSocket required");
         const params = message.params || {};

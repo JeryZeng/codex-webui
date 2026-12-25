@@ -41,6 +41,7 @@ type Running = {revision:string; turn:any; bytes:number; marker?:string; checked
 export class HistoryView {
   private running = new Map<string,Running>();
   private bytes = 0;
+  skippedSnapshots = 0;
 
   constructor(private read:Read, private remote=false) {}
 
@@ -106,16 +107,20 @@ export class HistoryView {
     const sync = op==="sync";
     let heads, runningMarker;
     if (sync && (active || revision)) {
-      // Only periodic reads may use a persisted revision. In-memory events
-      // can precede persistence, so force a full check at least every 8s
-      // when polling frequently. Explicit sync and reconnect bypass this.
+      // Older clients omit periodic on their 800ms sync loop. They must
+      // still present the exact saved turn and revision. New clients send
+      // false for explicit reads. Stop trusting a persisted marker after
+      // 8s because in-memory events can precede persistence.
       const saved = this.running.get(threadId);
-      if (this.remote && periodic && saved && revision===saved.revision && turnId===saved.turn.id) {
+      if (this.remote && periodic!==false && saved && revision===saved.revision && turnId===saved.turn.id) {
         heads = await this.list(threadId,null,"notLoaded");
         if (heads.itemsRevision && heads.data[0]?.id===turnId && heads.data[0].status==="inProgress") {
           runningMarker = heads.itemsRevision;
           if (saved.marker===runningMarker && performance.now()-saved.checked<8000 &&
-              this.running.get(threadId)===saved) return {unchanged:true,revision};
+              this.running.get(threadId)===saved) {
+            this.skippedSnapshots++;
+            return {unchanged:true,revision};
+          }
         }
       }
       const live = await this.read("host/thread/live",{threadId}).catch(()=>null);

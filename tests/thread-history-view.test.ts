@@ -95,6 +95,9 @@ test("SSH periodic sync checks headers, explicit reads and changed snapshots byp
   const sync={op:"sync",turnId:turn.id,revision:first.revision,periodic:true};
   expect((await request(sync)).unchanged).toBe(true);
   expect(full).toBe(1);
+  expect((await request({...sync,periodic:undefined})).unchanged).toBe(true);
+  expect(full).toBe(1);
+  expect(view.skippedSnapshots).toBe(2);
   expect((await request({...sync,periodic:false})).unchanged).toBe(true);
   expect(full).toBe(2);
   rev="b";
