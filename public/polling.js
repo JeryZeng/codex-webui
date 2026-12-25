@@ -3,7 +3,7 @@
 export const remoteRuntime = id => !!id && id !== 'windows' && id !== 'wsl';
 
 export function historyInterval(runtime, running, streaming, hidden) {
-  if (hidden) return 15000;
+  if (hidden) return null;
   if (!remoteRuntime(runtime)) return running ? 800 : 2400;
   if (!running) return 8000;
   // Remote reconciliation loads the whole running turn over SSH.
@@ -11,6 +11,6 @@ export function historyInterval(runtime, running, streaming, hidden) {
 }
 
 export function listInterval(runtime, recent, hidden) {
-  if (hidden) return 30000;
+  if (hidden) return null;
   return remoteRuntime(runtime) ? 12000 : recent ? 6000 : 3000;
 }

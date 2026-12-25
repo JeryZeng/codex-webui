@@ -325,5 +325,17 @@ export function installRecentChats({state, t, titleOf, formatAge, openThread, sh
       localStorage.setItem(tabKey,value);
     } catch { /* Keep the WebView selection. */ }
   })();
-  return {render};
+  function activity(id, changes) {
+    const group=groups.get(here);
+    if(!visible || !group || document.hidden)return;
+    const row=group.first.find(t=>t.id===id) || group.older.find(t=>t.id===id);
+    if(row)Object.assign(row,changes);
+    else {
+      const thread=state.threads.find(t=>t.id===id);
+      if(!thread)return;
+      group.first.push({...summary(thread),...changes});
+    }
+    render();
+  }
+  return {render,activity};
 }

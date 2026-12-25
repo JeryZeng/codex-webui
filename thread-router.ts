@@ -198,6 +198,14 @@ export class ThreadRouter {
       if (this.direct && (/^(account|project)\//.test(method) ||
           ["thread/name/updated","thread/status/changed","thread/project/updated"].includes(method)))
         this.emit(message, false);
+      // External work has no WebUI owner. Relay only sidebar hints from
+      // events the native connection already receives, without joining it.
+      else if (this.direct && id && !p.thread?.ephemeral) {
+        if (method==="turn/started" || method==="turn/completed")
+          this.emit({method:"thread/status/changed",params:{threadId:id,status:{type:method==="turn/started"?"active":"idle"}}},false);
+        else if (method==="thread/started" || (method==="item/completed" && ["userMessage","agentMessage"].includes(p.item?.type)))
+          this.emit({method:"webui/threadActivity",params:{threadId:id}},false);
+      }
       return;
     }
     // Replayed approvals can arrive before the queue history that identifies

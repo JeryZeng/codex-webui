@@ -402,3 +402,15 @@ test("a direct SSH failure never opens a private writer or replays the submissio
     expect(fallback).toBe(0);
   } finally {router.close()}
 });
+
+test("external direct activity updates the sidebar without joining or notifying as owner",()=>{
+  const {router,send,events,notifications,calls}=fixture(true);
+  send("turn/started",{turn:{id:"other"}});
+  send("item/completed",{item:{type:"userMessage",content:[]}});
+  send("item/commandExecution/outputDelta",{delta:"stdout"});
+  send("turn/completed",{turn:{id:"other"}});
+  expect(events).toEqual(["thread/status/changed","webui/threadActivity","thread/status/changed"]);
+  expect(notifications).toEqual([]);
+  expect(calls).toEqual([]);
+  router.close();
+});

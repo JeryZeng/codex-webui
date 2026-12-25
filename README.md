@@ -194,7 +194,11 @@ WebUI stores connection settings on the gateway in `$XDG_CONFIG_HOME/codex-webui
 
 WebUI runs `codex app-server proxy` over SSH, using `docker exec -i` for containers. The client requests compression with `-C`. The SSH server must also offer it for compression to take effect. If the control socket is missing, it first runs `codex app-server daemon start`. The default transport needs no remote WebUI process, extra port or SSH service inside the container. Use the same account and `CODEX_HOME` as the TUI. Independent writers such as a CLI started with `--no-daemon` can still hold an exclusive lock.
 
-WebUI sends incremental chat lists and batches consecutive text and command output. Remote environments use live events with periodic history checks. An unchanged revision can skip a running turn download for up to eight seconds after a full check. Reconnects, foregrounding and task completion trigger immediate sync. This requires no additional remote compression process.
+WebUI keeps status, completion and approval events across the current environment. Messages in other chats send a thread ID to update the sidebar. Only pages viewing a chat receive its text deltas and file diffs. Hidden pages pause list and history polling and sync on return. When open, Recent chats periodically checks each environment for activity missed by the native connection.
+
+Expanding a turn shows command summaries. Expand an individual command to load its output. Collapsing a running command stops its output stream to that page. WebUI caches finished commands in memory per environment for up to two minutes, with limits of 256 entries, 8 MiB total and 2 MiB per entry. Refresh existing tabs once to enable this behavior.
+
+Remote environments use live events. While the current turn is streaming or its persisted revision is unchanged, WebUI can skip repeat downloads for 30 seconds after a full check. Reconnects, foregrounding and completion trigger immediate sync. Clients can share recent history after a revision check. Native Codex calls can still return full turns over SSH. No additional remote process is needed.
 
 **Settings → General → Data usage** shows chat WebSocket downloads before and after compaction and compression. The percentage excludes savings from avoided requests. Remote Codex RPC totals cover all clients of that environment before SSH framing. Both figures exclude network overhead, separate terminal connections and WebRTC audio.
 

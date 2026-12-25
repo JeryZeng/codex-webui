@@ -11,7 +11,7 @@ import { ThreadRouter } from "./thread-router";
 import { recallQueued, steerQueued } from "./queued-message";
 import { notificationSourceLimit } from "./public/notification-text.js";
 import { BridgeWriter, TerminalWriter, ListRevisions, compressAsset, encoding, gzipIfSmaller, sendJSON } from "./web-transport";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { statSync, createReadStream, existsSync, readFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join, relative, resolve, extname, basename, delimiter, isAbsolute } from "node:path";
@@ -238,7 +238,7 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
   const pushId = (id: string) => direct && id ? direct.target.env.id + "_" + id : win && id ? "win_" + id : id;
   const clients = new Map<WebSocket, BridgeWriter>();
   const lists = new ListRevisions();
-  const sseClients = new Set<ServerResponse>();
+  const sseClients = new Map<string,{res:ServerResponse;writer:BridgeWriter;sequence:number}>();
   const terminalSessions = new Map<WebSocket, ReturnType<typeof createTerminalSession>>();
   const pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
   const reviewDiffs = new ReviewDiffStore();
@@ -279,6 +279,7 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
       broadcast({type:"bridge/status",status:"disconnected",requests:[]});
       retryDirect();
     }
+    historyView.reset();
     voice.reset(true);
     for (const { id, params } of daemonRequests.disconnect()) {
       broadcast({ type: "codex/notification", payload: { method: "serverRequest/resolved",
@@ -348,6 +349,7 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
       automations.reset();
       reviewDiffs.clear();
       requests.clear();
+      historyView.reset();
       voice.reset(false);
       activeTurns.clear();
       turnSummaries.clear();
@@ -436,6 +438,7 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
         voice.event(message.method, p, source === daemonRequests);
         return;
       }
+      historyView.event(message.method,p);
       if (message.method === "thread/closed") voice.event("thread/realtime/closed", p, source === daemonRequests);
       if (message.method === "serverRequest/resolved") source.resolve(p.requestId, p.threadId);
       if (message.method === "thread/closed") source.end(p.threadId);
@@ -547,7 +550,7 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
   function broadcast(data: any) {
     const text = JSON.stringify(data);
     for (const writer of clients.values()) writer.event(data,text);
-    for (const client of sseClients) if (!client.writableEnded) client.write(`data: ${text}\n\n`);
+    for (const {writer} of sseClients.values()) writer.event(data,text);
   }
 
   // Return the catalog needed by /mcp without connection URLs, tool schemas or resources.
@@ -582,7 +585,8 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
         if (message.method === "host/traffic" && client) {
           const writer = clients.get(client);
           writer?.flush();
-          const remote = direct && {...daemon.traffic, skippedSnapshots:historyView.skippedSnapshots};
+          const remote = direct && {...daemon.traffic, skippedSnapshots:historyView.skippedSnapshots,
+            sharedSnapshots:historyView.sharedSnapshots,outputHits:historyView.outputHits};
           return {type:"rpc/result",id,result:{...writer?.stats,remote}};
         }
         if (message.method === "host/traffic") throw Error("WebSocket required");
@@ -615,7 +619,10 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
           return { type: "rpc/result", id, result: { data, nextCursor: page.nextCursor } };
         }
         let result;
-        if (message.method === "host/thread/history") result = await historyView.request(params);
+        if (message.method === "host/thread/history") {
+          const streaming=client && clients.get(client)?.streaming(params.threadId,params.turnId);
+          result=await historyView.request(params,streaming);
+        }
         else if (message.method === "host/thread/live") result = await readLiveThread(params.threadId);
         else if (message.method === "host/thread/fork") {
           // Never forward a client-selected rollout path or configuration overrides.
@@ -675,6 +682,7 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
   async function handleClient(client: WebSocket, message: any) {
     const writer = clients.get(client);
     if (!writer) return;
+    if (message?.type==="watch" && writer.watch(message.threadId,message.commands)) return;
     if (message?.acceptEncoding === "gzip") writer.gzip = true;
     try {
       const full = await dispatchBrowserMessage(message, client);
@@ -901,11 +909,15 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
       });
       res.flushHeaders?.();
       res.write("retry: 1000\n\n");
-      sseClients.add(res);
+      const watchId=randomUUID();
+      const writer=new BridgeWriter(text=>{
+        if (!res.writableEnded) res.write(`data: ${text}\n\n`);
+      });
+      sseClients.set(watchId,{res,writer,sequence:0});
       if (!agent) res.once("close", modelPreferences.watch(clientConfig.runtime,
         message => res.write("data: " + JSON.stringify(message) + "\n\n")));
-      res.write(`data: ${JSON.stringify({ type: "bridge/status", historyView: true, status: connected ? "connected" : "connecting", requests: requestSnapshot() })}\n\n`);
-      req.on("close", () => sseClients.delete(res));
+      res.write(`data: ${JSON.stringify({ type: "bridge/status", scopedEvents:true, watchId, historyView: true, status: connected ? "connected" : "connecting", requests: requestSnapshot() })}\n\n`);
+      res.once("close", () => {writer.close();sseClients.delete(watchId)});
       return;
     }
     if (url.pathname === "/api/rpc" || url.pathname === "/api/codex/respond") {
@@ -917,6 +929,14 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
       try {
         // A 25 MiB image selection grows by a third when encoded for Codex.
         const payload = await readJsonBody(req, url.pathname === "/api/rpc" ? 35 * 1024 * 1024 : undefined);
+        if (url.pathname==="/api/rpc" && payload?.type==="watch") {
+          const stream=sseClients.get(payload.watchId);
+          // Concurrent HTTP requests can arrive in a different order.
+          if (stream && Number.isSafeInteger(payload.sequence) && payload.sequence>stream.sequence &&
+              stream.writer.watch(payload.threadId,payload.commands)) stream.sequence=payload.sequence;
+          sendJSON(req,res,{type:"ack"});
+          return;
+        }
         const message = url.pathname === "/api/rpc"
           ? { type: "rpc", id: payload.id, method: payload.method, params: payload.params || {}, listRevision:payload.listRevision }
           : { type: payload.error ? "codex/error" : "codex/response", requestId: payload.requestId, requestKey: payload.requestKey, result: payload.result, error: payload.error };
@@ -1227,7 +1247,7 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
   }
 
   const sseKeepalive = setInterval(() => {
-    for (const client of sseClients) if (!client.writableEnded) client.write(": keepalive\n\n");
+    for (const {res} of sseClients.values()) if (!res.writableEnded) res.write(": keepalive\n\n");
   }, 25_000);
   sseKeepalive.unref();
 
@@ -1264,7 +1284,7 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
     clients.set(client,writer);
     if (!agent) client.once("close", modelPreferences.watch(clientConfig.runtime,
       message => writer.send(JSON.stringify(message))));
-    writer.send(JSON.stringify({ type: "bridge/status", traffic:true, historyView: true, status: connected ? "connected" : "connecting", requests: requestSnapshot() }));
+    writer.send(JSON.stringify({ type: "bridge/status", traffic:true, scopedEvents:true, historyView: true, status: connected ? "connected" : "connecting", requests: requestSnapshot() }));
     client.on("message", (raw) => {
       try { handleClient(client, JSON.parse(String(raw))); }
       catch (error) { writer.send(JSON.stringify({ type: "rpc/error", error: String(error) })); }
@@ -1331,8 +1351,9 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
     pending.clear();
     for (const client of clients.keys()) client.terminate();
     clients.clear();
-    for (const client of sseClients) client.end();
+    for (const {res} of sseClients.values()) res.end();
     sseClients.clear();
+    historyView.reset();
     wss.close();
     for (const [client, terminal] of terminalSessions) { terminal.kill(); client.terminate(); }
     terminalSessions.clear();

@@ -1,3 +1,4 @@
+import { compactCommand } from "./thread-history-view";
 import { createHash } from "node:crypto";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -77,7 +78,69 @@ export class BridgeWriter {
   private pending?: Pending;
   private timer?: ReturnType<typeof setTimeout>;
   gzip = false;
-  readonly stats = {original:0, sent:0, merged:0, compressed:0, unchanged:0};
+  private selected?: string|null;
+  private commands = new Set<string>();
+  private progress?: {threadId:string;turnId:string;time:number};
+
+  // Old clients do not opt in and continue receiving all events. A null
+  // selection is an explicit background/no-conversation subscription.
+  watch(threadId:string|null, commands:any[]) {
+    if ((threadId!==null && (typeof threadId!=="string" || threadId.length>256)) || !Array.isArray(commands))return false;
+    this.flush();
+    if (threadId!==this.selected) this.progress=undefined;
+    this.selected=threadId;
+    this.commands.clear();
+    for (const pair of commands.slice(0,64)) {
+      if (Array.isArray(pair) && pair.length===2 && pair.every(id=>typeof id==="string" && id.length<=256))
+        this.commands.add(JSON.stringify(pair));
+    }
+    return true;
+  }
+
+  streaming(threadId:string,turnId:string) {
+    return !!this.progress && this.selected===threadId && this.progress.threadId===threadId &&
+      this.progress.turnId===turnId && performance.now()-this.progress.time<7000;
+  }
+
+  private scoped(message:any) {
+    if (message.type==="bridge/status") this.progress=undefined;
+    if (this.selected===undefined || message.type!=="codex/notification") return message;
+    const {method,params:p}=message.payload;
+    if (!p?.threadId || typeof method!=="string") return message;
+    const selected=p.threadId===this.selected;
+    const replace=(params:any)=>({...message,payload:{...message.payload,params}});
+    if (method==="turn/completed" || method==="turn/started") {
+      if (selected) this.progress=undefined;
+      if (!p.turn?.items?.length) return message;
+      const items=selected ? p.turn.items.map((item:any)=>compactCommand(item,null,true)) : [];
+      return replace({...p,turn:{...p.turn,items}});
+    }
+    if (!selected) {
+      // A running thread can receive another message without a status
+      // transition. Keep recency updates global, without forwarding text.
+      if (method==="item/completed" && ["userMessage","agentMessage"].includes(p.item?.type))
+        return {type:"codex/notification",payload:{method:"webui/threadActivity",params:{threadId:p.threadId}}};
+      if (method.startsWith("item/") || method==="turn/diff/updated" ||
+          method==="turn/plan/updated" || method==="thread/tokenUsage/updated") return null;
+      return message;
+    }
+    if (method==="thread/status/changed" || method==="thread/reverted" || method==="thread/closed" ||
+        method==="error" || p.item?.type==="userMessage") this.progress=undefined;
+    else if (p.turnId && method.startsWith("item/") && (typeof p.delta==="string" || p.item)) {
+      this.progress={threadId:p.threadId,turnId:p.turnId,time:performance.now()};
+    }
+    if (method==="item/commandExecution/outputDelta" && p.itemId &&
+        !this.commands.has(JSON.stringify([p.turnId,p.itemId]))) return null;
+    if (p.item?.type==="commandExecution" && (method==="item/started" || method==="item/completed")) {
+      const key=JSON.stringify([p.turnId,p.item.id]);
+      if (this.commands.has(key)) return message;
+      const status=p.item.status ?? (method==="item/started" ? "inProgress" : "completed");
+      const item=compactCommand({...p.item,status},null,true);
+      return replace({...p,item});
+    }
+    return message;
+  }
+  readonly stats = {original:0, sent:0, merged:0, compressed:0, unchanged:0, filtered:0};
   constructor(private write:(data:string|Buffer)=>void) {}
 
   private emit(text:string, original:number) {
@@ -95,6 +158,13 @@ export class BridgeWriter {
   }
 
   event(message:any, text:string) {
+    const delivery=this.scoped(message);
+    if (!delivery) {
+      this.stats.filtered++;
+      this.stats.original+=Buffer.byteLength(text);
+      return;
+    }
+    if (delivery!==message) return this.send(JSON.stringify(delivery),Buffer.byteLength(text));
     const p = message.payload?.params;
     if (!this.gzip || message.type !== "codex/notification" || !mergeable.has(message.payload?.method) ||
         !p?.threadId || !p.turnId || !p.itemId || typeof p.delta !== "string") {

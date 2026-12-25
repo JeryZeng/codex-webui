@@ -122,12 +122,12 @@ test("remote periodic sync adapts to recent streaming and page visibility",()=>{
   expect(historyInterval("ssh",true,true,false)).toBe(6000);
   expect(historyInterval("ssh",true,false,false)).toBe(2000);
   expect(historyInterval("ssh",false,false,false)).toBe(8000);
-  expect(historyInterval("ssh",true,true,true)).toBe(15000);
+  expect(historyInterval("ssh",true,true,true)).toBeNull();
   expect(historyInterval("windows",true,true,false)).toBe(800);
   expect(listInterval("ssh",false,false)).toBe(12000);
   expect(listInterval("ssh",true,false)).toBe(12000);
   expect(listInterval("wsl",false,false)).toBe(3000);
-  expect(listInterval("windows",true,true)).toBe(30000);
+  expect(listInterval("windows",true,true)).toBeNull();
 });
 
 test("only opt-in lists drop account read state",()=>{
@@ -155,4 +155,61 @@ test("concurrent SSH reads share one RPC until a write, without sharing mutable 
   expect(b.data[0].id).toBe("a");
   await list();
   expect(methods).toHaveLength(5);
+});
+
+test("watch scopes commands per client, including background and global notifications",()=>{
+  const frames:any[]=[], legacy:any[]=[];
+  const writer=new BridgeWriter(data=>frames.push(JSON.parse(decode(data))));
+  const other=new BridgeWriter(data=>legacy.push(JSON.parse(decode(data))));
+  const emit=(method:string,params:any={})=>{
+    const msg={type:"codex/notification",payload:{method,params:{threadId:"t",turnId:"v",...params}}};
+    for (const w of [writer,other]) w.event(msg,JSON.stringify(msg));
+  };
+  const cmd={id:"i",command:"test",type:"commandExecution",status:"completed",aggregatedOutput:"stdout"};
+  writer.watch("t",[]);
+  emit("item/started",{item:{...cmd,status:"inProgress"}});
+  expect(frames[0].payload.params.item.deferredOutput).toEqual({cursor:null});
+  emit("item/commandExecution/outputDelta",{itemId:"i",delta:"secret"});
+  emit("item/completed",{item:cmd});
+  expect(frames).toHaveLength(2);
+  expect(JSON.stringify(frames)).not.toContain("stdout");
+  expect(writer.streaming("t","v")).toBe(true);
+  expect(writer.streaming("t","other")).toBe(false);
+  expect(legacy[2].payload.params.item.aggregatedOutput).toBe("stdout");
+  writer.watch("t",[["v","i"]]);
+  emit("item/commandExecution/outputDelta",{itemId:"i",delta:"now"});
+  emit("item/commandExecution/outputDelta",{turnId:"else",itemId:"i",delta:"other"});
+  expect(frames.at(-1).payload.params.delta).toBe("now");
+  writer.watch("other",[]);
+  emit("item/agentMessage/delta",{itemId:"i",delta:"other"});
+  expect(writer.streaming("t","v")).toBe(false);
+  writer.watch(null,[]);
+  emit("item/completed",{item:cmd});
+  expect(frames).toHaveLength(3);
+  emit("turn/completed",{turn:{id:"v",items:[cmd]}});
+  expect(frames.at(-1).payload.params.turn.items).toEqual([]);
+  emit("thread/status/changed");
+  emit("serverRequest/resolved");
+  const approval={type:"codex/request",payload:{params:{threadId:"t"}}};
+  writer.event(approval,JSON.stringify(approval));
+  expect(frames.at(-1)).toEqual(approval);
+  expect(frames).toHaveLength(7);
+  expect(writer.stats.filtered).toBe(4);
+  expect(writer.watch("t",null as any)).toBe(false);
+});
+
+test("other conversations signal new messages without sending text or token deltas",()=>{
+  const frames:any[]=[];
+  const writer=new BridgeWriter(data=>frames.push(JSON.parse(decode(data))));
+  writer.watch("current",[]);
+  for (const type of ["userMessage","agentMessage"]) {
+    const params={threadId:"other",item:{type,text:"body",content:["body"]}};
+    for (const method of ["item/started","item/agentMessage/delta","item/completed"]) {
+      const msg={type:"codex/notification",payload:{method,params}};
+      writer.event(msg,JSON.stringify(msg));
+    }
+  }
+  expect(frames).toHaveLength(2);
+  for (const frame of frames)
+    expect(frame.payload).toEqual({method:"webui/threadActivity",params:{threadId:"other"}});
 });

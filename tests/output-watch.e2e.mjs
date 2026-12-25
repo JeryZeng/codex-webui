@@ -1,0 +1,91 @@
+import assert from 'node:assert/strict';
+import {chromium} from 'playwright';
+import {launchOptions} from './browser-runtime.mjs';
+
+const browser=await chromium.launch(launchOptions());
+try {
+  const page=await browser.newPage();
+  const errors=[], subscriptions=[], reads=[];
+  const thread={id:'t',status:{type:'active'},cwd:'/example',name:'Watch'};
+  const log={type:'commandExecution',command:'bun test',id:'cmd',status:'inProgress'};
+  const turn={id:'v',status:'inProgress',items:[{id:'q',type:'userMessage',content:[{type:'text',text:'Run'}]},
+    {...log,deferredOutput:{cursor:null}}]};
+  let output='first',notify;
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.routeWebSocket('**/ws',ws=>{
+    notify=(method,p)=>ws.send(JSON.stringify({type:'codex/notification',payload:{method,params:{threadId:'t',turnId:'v',...p}}}));
+    ws.onMessage(raw=>{
+      const msg=JSON.parse(raw);
+      if(msg.type==='watch'){subscriptions.push(msg);return}
+      const {id,method,params}=msg;
+      const reply=result=>ws.send(JSON.stringify({type:'rpc/result',id,result}));
+      if(method==='thread/list')return reply({data:[thread]});
+      if(method==='thread/read'||method==='thread/resume')return reply({thread});
+      if(method!=='host/thread/history')return reply({data:[]});
+      reads.push(params);
+      if(params.op==='output')return reply({item:{...log,aggregatedOutput:output}});
+      if(params.op==='page')return reply({data:[turn],revision:'one'});
+      reply({unchanged:true,revision:'one'});
+    });
+    ws.send(JSON.stringify({type:'bridge/status',status:'connected',historyView:true,scopedEvents:true}));
+  });
+  await page.goto(process.env.CODEX_WEBUI_TEST_URL||'http://127.0.0.1:8899');
+  await page.waitForFunction(()=>window.__codexWebuiDebug?.state.threads.length);
+  await page.evaluate(()=>window.__codexWebuiDebug.openThread('t'));
+  const row=page.locator('[data-item-id="cmd"]');
+  const pre=page.locator('[data-item-id="cmd"] + .activity-output pre');
+  const outputs=()=>reads.filter(r=>r.op==='output').length;
+  const waitText=text=>page.waitForFunction(s=>document.querySelector('[data-item-id="cmd"] + .activity-output pre')?.textContent===s,text,{timeout:3500});
+  await row.waitFor();
+  assert(reads.every(r=>r.lazyCommands));
+  assert.equal(outputs(),0);
+  assert.equal(subscriptions.at(-1).threadId,'t');
+  assert.deepEqual(subscriptions.at(-1).commands,[]);
+  await row.click();
+  await waitText('first');
+  assert.equal(outputs(),1);
+  assert.deepEqual(subscriptions.at(-1).commands,[['v','cmd']]);
+  notify('item/commandExecution/outputDelta',{itemId:'cmd',delta:' second'});
+  await waitText('first second');
+  await row.click();
+  await page.waitForTimeout(60);
+  assert.deepEqual(subscriptions.at(-1).commands,[]);
+  output='first second third';
+  await row.click();
+  await waitText(output);
+  assert.equal(outputs(),2);
+  const visible=hidden=>page.evaluate(value=>{
+    Object.defineProperty(document,'hidden',{value,configurable:true});
+    Object.defineProperty(document,'visibilityState',{value:value?'hidden':'visible',configurable:true});
+    document.dispatchEvent(new Event('visibilitychange'));
+  },hidden);
+  await visible(true);
+  await page.waitForTimeout(100);
+  assert.equal(subscriptions.at(-1).threadId,null);
+  const before=reads.length;
+  await page.waitForTimeout(1100);
+  assert.equal(reads.length,before);
+  output+=' foreground';
+  await visible(false);
+  await waitText(output);
+  assert.deepEqual(subscriptions.at(-1).commands,[['v','cmd']]);
+  notify('item/completed',{item:{...log,status:'completed',aggregatedOutput:'done'}});
+  await waitText('done');
+  await row.click();
+  await row.click();
+  assert.equal(await pre.textContent(),'done');
+  assert.equal(outputs(),3);
+  notify('thread/started',{thread:{...thread,id:'other',name:'Other'}});
+  notify('turn/started',{threadId:'other',turn:{id:'v2',items:[]}});
+  const busy=page.locator('#threadList [data-id="other"] .thread-working-spinner');
+  await page.waitForFunction(()=>document.querySelector('#threadList [data-id="other"] .thread-working-spinner')?.hidden===false);
+  notify('webui/threadActivity',{threadId:'other'});
+  await page.waitForFunction(()=>window.__codexWebuiDebug.state.threads[0].id==='other' && window.__codexWebuiDebug.state.threads[0].recencyAt>0);
+  assert.equal(await busy.evaluate(el=>el.hidden),false);
+  notify('turn/completed',{threadId:'other',turn:{id:'v2',status:'completed',items:[]}});
+  await page.waitForFunction(()=>document.querySelector('#threadList [data-id="other"] .thread-working-spinner')?.hidden);
+  assert.equal(await page.evaluate(()=>window.__codexWebuiDebug.state.active.id),'t');
+  assert.equal(outputs(),3);
+  assert.deepEqual(errors,[]);
+  console.log('PASS scoped live command output, pause/resume, completion and foreground reconciliation');
+} finally {await browser.close()}
