@@ -89,8 +89,23 @@ try {
   await page.setViewportSize({width:820,height:730});
   await page.waitForSelector('html.mobile-wide');
   await swipe(10,340,140);
-  await check(false);
   await settled(true);
+  const toggle=page.locator('#toggleSidebar');
+  assert.equal(await toggle.getAttribute('aria-expanded'),'true');
+  await toggle.tap();
+  await check(false);
+  assert.equal(await page.locator('#sidebar').isVisible(),false);
+  await page.setViewportSize({width:382,height:730});
+  await page.waitForSelector('html:not(.mobile-wide)');
+  await swipe(10,340,140);
+  await check(true);
+  await page.setViewportSize({width:669,height:820});
+  await page.waitForSelector('html.mobile-wide');
+  await check(false);
+  assert.equal(await page.locator('#sidebar').isVisible(),false);
+  await toggle.tap();
+  await settled(true);
+  assert.equal(await toggle.getAttribute('aria-expanded'),'true');
   console.log('PASS: sidebar swipe, cancellation, scrolling, reduced motion and wide layout',engine.name());
 } finally {
   await browser.close();

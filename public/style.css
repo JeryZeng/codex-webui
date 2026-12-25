@@ -1092,7 +1092,12 @@ html.mobile-device.mobile-wide{--sidebar-w:clamp(210px,29vw,260px)}
 .mobile-device.mobile-wide .topbar{grid-template-columns:var(--sidebar-w) minmax(0,1fr) auto}
 .mobile-device.mobile-wide .sidebar{position:relative;inset:auto;z-index:auto;width:var(--sidebar-w);visibility:visible;transform:none;transition:none}
 .mobile-device .app-shell,.mobile-device .topbar{transition:none}
-.mobile-device.mobile-wide .mobile-sidebar-toggle,.mobile-device.mobile-wide .sidebar-backdrop{display:none}
+.mobile-device.mobile-wide .sidebar-backdrop,#sidebar[hidden]{display:none}
+@media(min-width:600px){
+  .mobile-sidebar-toggle{display:grid;flex:none}
+  body.sidebar-collapsed{--sidebar-w:0px}
+  body.sidebar-collapsed .app-shell .topbar{grid-template-columns:210px minmax(0,1fr) auto}
+}
 .mobile-device.mobile-wide .sidebar-search-panel{width:calc(var(--sidebar-w) - 16px)}
 
 #messageQueue:not([hidden]){display:grid;grid-template-columns:minmax(0,1fr);gap:4px;max-height:clamp(44px,22dvh,148px);overflow:auto;margin-bottom:8px;overscroll-behavior:contain}

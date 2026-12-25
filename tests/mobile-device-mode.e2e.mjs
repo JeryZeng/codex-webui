@@ -40,6 +40,9 @@ const after=await page.evaluate(()=>{const sidebar=document.querySelector('#side
   scrollWidth:document.documentElement.scrollWidth,
 }});
 
+await page.tap('#toggleSidebar');
+assert.equal(await page.isVisible('#sidebar'),false);
+assert.equal(await page.locator('.conversation-shell').evaluate(el=>el.clientWidth),669);
 await page.tap('#sidebarSearchButton');
 await page.waitForFunction(()=>document.activeElement?.id==='threadSearch');
 await page.tap('#sidebarSearchClose');
@@ -92,6 +95,11 @@ const desktopSidebar=await desktop.evaluate(()=>{const sidebar=document.querySel
 await desktop.click('#newTask');
 const desktopAfterNewTask=await desktop.evaluate(()=>{const sidebar=document.querySelector('#sidebar'),rect=sidebar.getBoundingClientRect();return{width:rect.width,visible:rect.width>0&&getComputedStyle(sidebar).visibility!=='hidden'}});
 
+await desktop.click('#toggleSidebar');
+await desktop.waitForFunction(()=>document.querySelector('.conversation-shell').getBoundingClientRect().left===0);
+assert.equal(await desktop.isVisible('#sidebar'),false);
+await desktop.click('#toggleSidebar');
+await desktop.waitForFunction(()=>document.querySelector('.conversation-shell').getBoundingClientRect().left===275);
 await desktop.setViewportSize({width:720,height:800});
 await desktop.waitForFunction(()=>{
   const sidebar=document.querySelector('#sidebar').getBoundingClientRect();
@@ -105,7 +113,7 @@ const desktopNarrowAfterNewTask=await desktop.evaluate(()=>{const sidebar=docume
 
 console.log(JSON.stringify({before,after,narrow,afterNewTask,desktopSidebar,desktopAfterNewTask,desktopNarrow,desktopNarrowAfterNewTask},null,2));
 await browser.close();
-if(!before.coarse||!before.mobileClass||before.backdrop||before.toggle||before.sidebarHidden||before.sidebarX!==0||before.sidebarWidth<210||before.mainX!==before.sidebarWidth||before.scrollWidth>980
+if(!before.coarse||!before.mobileClass||before.backdrop||!before.toggle||before.sidebarHidden||before.sidebarX!==0||before.sidebarWidth<210||before.mainX!==before.sidebarWidth||before.scrollWidth>980
  ||Math.abs(after.x)>0.5||after.position==='fixed'||!after.visible||!after.topElement||after.mainX!==after.right||after.width<210||after.scrollWidth>669
  ||narrow.scrollWidth>390||narrow.width!==275||narrow.mainX!==0
  ||afterNewTask.visible||afterNewTask.active!=='prompt'||afterNewTask.scrollWidth>390

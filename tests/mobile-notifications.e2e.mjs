@@ -154,7 +154,8 @@ try {
       assert.deepEqual(result,{visible:true,scroll:100,input:100,diff:0,width:0});
       assert.equal(await page.inputValue('#prompt'),long);
       assert.equal(await page.locator('#sidebar').evaluate(el=>el.inert),size.width<600);
-      assert.equal(await page.locator('#toggleSidebar').isVisible(),size.width<600);
+      assert.equal(await page.locator('#toggleSidebar').isVisible(),true);
+      assert.equal(await page.getAttribute('#toggleSidebar','aria-expanded'),String(size.width>=600));
       assert.equal(await page.locator('.conversation-shell').evaluate(el=>el.inert),false);
       if(size.width>=600){
         const sidebar=await page.locator('#sidebar').boundingBox();

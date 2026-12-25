@@ -2597,7 +2597,7 @@ function syncSummaryPanel(){const workspace=state.projectless?'No project':($('#
 function overlayPanelsEnabled(){return matchMedia('(max-width:1200px)').matches}
 function setOverlayBackgroundInert(inert){
   $('.topbar').inert=inert;
-  $('#sidebar').inert=inert||(document.documentElement.matches('.mobile-device:not(.mobile-wide)')&&!document.body.classList.contains('mobile-sidebar-open'));
+  $('#sidebar').inert=inert||$('#sidebar').hidden||(document.documentElement.matches('.mobile-device:not(.mobile-wide)')&&!document.body.classList.contains('mobile-sidebar-open'));
   const contentInert=inert||document.body.classList.contains('mobile-sidebar-open');
   $('.conversation-shell').inert=contentInert;
   $('.bottom-panel').inert=contentInert||$('.bottom-panel').hidden;
@@ -2810,26 +2810,37 @@ function connectTerminal(terminalState){if(terminalState.ws&&[WebSocket.OPEN,Web
 function initializeTerminal(terminalState){if(terminalState.term){connectTerminal(terminalState);requestAnimationFrame(()=>fitTerminal(terminalState));return}const dark=matchMedia('(prefers-color-scheme:dark)').matches,host=$(`#${terminalState.hostId}`),term=new Terminal({cursorBlink:!reducedMotion.matches,cursorStyle:'block',fontFamily:'ui-monospace, "SFMono-Regular", "SF Mono", Menlo, Consolas, monospace',fontSize:12,lineHeight:1.2,scrollback:5000,theme:dark?{background:'#181818',foreground:'#f2f2f2',cursor:'#f2f2f2',selectionBackground:'#3b4a5a'}:{background:'#ffffff',foreground:'#0d0d0d',cursor:'#0d0d0d',selectionBackground:'#c8dcf4'}}),fit=new FitAddon;term.loadAddon(fit);term.open(host);terminalState.term=term;terminalState.fit=fit;term.onData(data=>{const ws=terminalState.ws;if(ws?.readyState===WebSocket.OPEN)ws.send(new TextEncoder().encode(data))});term.onResize(()=>sendTerminalResize(terminalState));terminalState.resizeObserver=new ResizeObserver(()=>requestAnimationFrame(()=>fitTerminal(terminalState)));terminalState.resizeObserver.observe(host);connectTerminal(terminalState);globalThis.__codexTerminals=terminalStates;if(terminalState===terminalStates.bottom)globalThis.__codexTerminal={term,fit,state:terminalState}}
 function setBottomPanelView(kind='launcher'){const launcher=kind==='launcher',terminal=kind==='terminal',labels={browser:['Browser','globe','Open Browser from the right panel to keep it beside the chat.'],files:['Files','folderOpen','Choose or switch the local project folder available to this WebUI.']};$('#bottomPanelLauncher').hidden=!launcher;$('#terminalHost').hidden=!terminal;$('#bottomPanelUtility').hidden=launcher||terminal;$('#bottomPanelTab').textContent=launcher?'New tab':terminal?'Terminal':labels[kind]?.[0]||'New tab';if(launcher)return;bottomPanelLastView=kind;if(terminal){initializeTerminal(terminalStates.bottom);requestAnimationFrame(()=>{fitTerminal(terminalStates.bottom);terminalStates.bottom.term?.focus()});return}const[title,icon,description]=labels[kind];$('#bottomPanelIcon').innerHTML=codexIcon(icon);$('#bottomPanelUtilityTitle').textContent=title;$('#bottomPanelDescription').textContent=description;const action=$('#bottomPanelAction');action.hidden=kind!=='files';action.textContent='Choose project folder';action.onclick=kind==='files'?openFolderPicker:null}
 function setBottomPanelOpen(open){const panel=$('#bottomPanel');panel.inert=!open;panel.hidden=!open;document.body.classList.toggle('bottom-panel-open',open);$('#toggleBottomPanel').setAttribute('aria-pressed',String(open));$('#toggleBottomPanel').setAttribute('aria-expanded',String(open));if(open)setBottomPanelView(bottomPanelLastView||'launcher')}
-// Use the available CSS width for all touch screens, including browser tabs
-// without the app bridge. Keep the document and both chat tabs mounted.
+const wideSidebar = matchMedia('(min-width: 600px)');
+const collapsedKey = 'webui-wide-sidebar-collapsed';
+function setDockedSidebar(open) {
+  document.body.classList.toggle('sidebar-collapsed',!open);
+  $('#sidebar').hidden=!open;
+  $('#toggleSidebar').setAttribute('aria-expanded',String(open));
+  if(!open){
+    setSidebarSearchOpen(false);
+    setSidebarHelpOpen(false);
+    toggleAccountMenu(false);
+  }
+  syncOverlayPanelMode();
+}
+// A narrow drawer closes on navigation. The docked column only collapses
+// on request and retains its preference across folds and runtime reloads.
 function installAdaptiveLayout(){
-  if(!document.documentElement.classList.contains('mobile-device'))return;
-  const wide=matchMedia('(min-width: 600px)');
-  installSidebarSwipe(setMobileSidebarOpen,wide);
-  if(window.codexMobileAdaptive){
+  const mobile=document.documentElement.classList.contains('mobile-device');
+  if(mobile)installSidebarSwipe(setMobileSidebarOpen,wideSidebar);
+  if(mobile&&window.codexMobileAdaptive){
     document.documentElement.classList.add('mobile-adaptive');
-    installPanelResize(wide);
+    installPanelResize(wideSidebar);
   }
   const sync=()=>{
-    document.documentElement.classList.toggle('mobile-wide',wide.matches);
+    document.documentElement.classList.toggle('mobile-wide',mobile&&wideSidebar.matches);
     document.body.classList.remove('mobile-sidebar-open');
-    $('#toggleSidebar').setAttribute('aria-expanded','false');
-    if(!wide.matches)setMobileSidebarOpen(false);
-    syncOverlayPanelMode();
+    setDockedSidebar(!wideSidebar.matches || sessionStorage.getItem(collapsedKey)!=='1');
+    if(mobile&&!wideSidebar.matches)setMobileSidebarOpen(false);
   };
-  wide.addEventListener('change',sync);
+  wideSidebar.addEventListener('change',sync);
   sync();
-  if(!window.codexMobileAdaptive)return;
+  if(!mobile||!window.codexMobileAdaptive)return;
   let width=0;
   new ResizeObserver(([entry])=>{
     if(width===entry.contentRect.width)return;
@@ -2839,7 +2850,10 @@ function installAdaptiveLayout(){
   }).observe($('.conversation-shell'));
 }
 function setMobileSidebarOpen(open){
-  if(document.documentElement.classList.contains('mobile-wide'))return;
+  if(wideSidebar.matches){
+    if(open&&$('#sidebar').hidden)toggleDockedSidebar();
+    return;
+  }
   if(!document.documentElement.classList.contains('mobile-device'))return;
   const toggle=$('#toggleSidebar');
   document.body.classList.toggle('mobile-sidebar-open',open);
@@ -2853,7 +2867,13 @@ function setMobileSidebarOpen(open){
     toggleAccountMenu(false);
   }
 }
-$('#toggleSidebar').onclick=()=>setMobileSidebarOpen($('#toggleSidebar').getAttribute('aria-expanded')==='false');
+function toggleDockedSidebar(){
+  const open=$('#sidebar').hidden;
+  sessionStorage.setItem(collapsedKey,open?'0':'1');
+  setDockedSidebar(open);
+}
+$('#toggleSidebar').onclick=()=>wideSidebar.matches ? toggleDockedSidebar() :
+  setMobileSidebarOpen($('#toggleSidebar').getAttribute('aria-expanded')==='false');
 $('#sidebarBackdrop').onclick=()=>setMobileSidebarOpen(false);
 function setSidebarSearchOpen(open){const panel=$('#sidebarSearchPanel'),input=$('#threadSearch');panel.hidden=!open;$('#sidebarSearchButton').setAttribute('aria-expanded',String(open));if(open){setMobileSidebarOpen(true);requestAnimationFrame(()=>input.focus());return}if(input.value){input.value='';renderThreads()}}
 function setSidebarHelpOpen(open){$('#sidebarHelpMenu').hidden=!open;$('#sidebarHelpButton').setAttribute('aria-expanded',String(open))}
