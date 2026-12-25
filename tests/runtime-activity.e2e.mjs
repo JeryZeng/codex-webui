@@ -218,9 +218,11 @@ await page.evaluate(()=>{
   if(times.map(node=>node.textContent).join('|')!=='2023-03-04 05:06|2023-03-04 05:22')
     throw new Error('Opening and steering messages should have distinct timestamps without fabricating missing times');
   for(const time of times){
-    const bubble=time.previousElementSibling.getBoundingClientRect(), rect=time.getBoundingClientRect();
-    if(!rect.width || rect.top < bubble.bottom || Math.abs(rect.right-bubble.right)>5)
-      throw new Error('Message time should be aligned below the bubble on the right');
+    const bubble=time.closest('.user-turn').querySelector('.user-message').getBoundingClientRect();
+    const meta=time.closest('.user-message-meta'), row=meta.getBoundingClientRect(), rect=time.getBoundingClientRect();
+    const actions=meta.querySelector('.message-actions').getBoundingClientRect();
+    if(!rect.width || rect.top < bubble.bottom || rect.right > actions.left || Math.abs(row.right-bubble.right)>5)
+      throw new Error('Time and actions should share a right-aligned row below the bubble without overlap');
   }
 });
 await page.evaluate(()=>globalThis.__codexWebuiDebug.notify('item/completed',{
