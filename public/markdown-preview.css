@@ -50,3 +50,5 @@ button { font:inherit; color:var(--link); padding:10px 14px; background:transpar
 .hljs-number,.hljs-type,.hljs-variable,.hljs-symbol { color:var(--num) }
 .katex-display { padding:6px 0 }
 .diagram { display:block; margin:auto; max-width:none; padding:12px }
+.mermaid-block header span { margin-right:auto }
+.diagram-view { max-width:100%; overflow:auto; overscroll-behavior-x:contain }

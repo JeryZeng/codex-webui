@@ -1286,3 +1286,12 @@ html.mobile-device.mobile-wide{--sidebar-w:clamp(210px,29vw,260px)}
   .voice-row button{padding:0 8px;min-height:36px}
   #voicePanel{padding-inline:5px}
 }
+
+.message-text .mermaid-block{max-width:100%;margin-block:14px;border-radius:10px;overflow:hidden;border:1px solid var(--app-border-default)}
+.mermaid-block header{display:flex;align-items:center;gap:4px;min-height:38px;padding:0 6px 0 14px;color:var(--app-text-secondary);background:var(--app-fog);font-size:12px}
+.mermaid-block header span{margin-right:auto}
+.mermaid-block header button{padding:7px 10px;border-radius:7px;color:inherit}
+.mermaid-block header button:hover{color:var(--app-text);background:var(--app-hover)}
+.message-text .mermaid-block pre{margin:0;border:0;border-radius:0}
+.mermaid-block .diagram-view{max-width:100%;overflow:auto;overscroll-behavior-x:contain;padding:12px}
+.mermaid-block img.diagram{display:block;max-width:none;height:auto;margin:auto}

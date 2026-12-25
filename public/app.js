@@ -9,6 +9,7 @@ import { imageButton, isImageFile, maxImageBytes, readImage, userInputParts, voi
 import { completionSound } from './completion-sound.js';
 import { notificationText } from './notification-text.js';
 import { composerDrafts } from './composer-drafts.js';
+import { renderDiagrams } from './diagrams.js';
 import { paintMessage, resetQuote } from './selection-quote.js';
 import { installPanelResize } from './mobile-panel.js';
 import { installSidebarSwipe } from './sidebar-swipe.js';
@@ -1509,7 +1510,7 @@ const taskCards = automationCards(rpc,t,toast,() => schedules.refresh());
 const schedules = scheduledTasks(rpc,t,taskCards.refreshVisible);
 function paintAssistant(body, text, turnId, cwd, extra=''){
   const html=renderAssistantMarkdown(text,{cwd,activities:state.activityItems.get(turnId),t});
-  paintMessage(body,html+extra);
+  paintMessage(body,html+extra,html.includes('data-mermaid') ? node=>renderDiagrams(node,t,scrollBottom) : null);
   if(html.includes('data-automation-id'))taskCards.observe(body,turnId);
 }
 function upsertItem(item,turnId,root=$('#conversation'),live=true,steering){
@@ -2898,6 +2899,7 @@ async function openFilePreview(link){
     }else if(link.hasAttribute('data-file-markdown')&&!lineStart){
       content.className='message-text';
       content.innerHTML=renderFileMarkdown(text);
+      renderDiagrams(content,t);
       for(const anchor of content.querySelectorAll('a[href]')){
         anchor.target='_blank';
         anchor.rel='noopener noreferrer';

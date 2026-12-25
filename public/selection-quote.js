@@ -5,13 +5,14 @@ function selected(node) {
   const selection = window.getSelection();
   return selection?.rangeCount && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(node);
 }
-export function paintMessage(body, html) {
+export function paintMessage(body, html, afterPaint) {
   if (selected(body)) {
-    deferred.set(body, html);
+    deferred.set(body, () => paintMessage(body, html, afterPaint));
     return;
   }
   deferred.delete(body);
   body.innerHTML = html;
+  afterPaint?.(body);
 }
 
 export function resetQuote() {
@@ -20,8 +21,8 @@ export function resetQuote() {
 }
 
 document.addEventListener('selectionchange', () => {
-  for (const [body, html] of deferred) {
+  for (const [body, paint] of deferred) {
     if (!body.isConnected) deferred.delete(body);
-    else if (!selected(body)) paintMessage(body, html);
+    else if (!selected(body)) paint();
   }
 });

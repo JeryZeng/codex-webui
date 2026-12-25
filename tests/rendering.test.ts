@@ -12,6 +12,17 @@ describe("assistant Markdown and LaTeX rendering", () => {
     expect(html.replace(/<[^>]+>/g, "")).toContain("const x = 1 &lt; 2;");
   });
 
+  test("only mark completed Mermaid fences, with escaped source and conservative language detection", () => {
+    const flow = 'flowchart TB\nU[用户] --> MIC[麦克风]';
+    for (const lang of ["mermaid", "Mermaid", "text", ""]) {
+      const open = "~~~" + lang + "\n" + flow;
+      expect(renderAssistantMarkdown(open)).not.toContain("data-mermaid");
+      expect(renderAssistantMarkdown(open + "\n~~~")).toContain("<pre data-mermaid>");
+    }
+    expect(renderAssistantMarkdown("~~~js\n" + flow + "\n~~~")).not.toContain("data-mermaid");
+    expect(renderAssistantMarkdown("~~~mermaid\nA[<script>bad</script>]\n~~~")).toContain("&lt;script&gt;");
+  });
+
   test("renders inline and display LaTeX with KaTeX markup", () => {
     const html = renderAssistantMarkdown("Inline $E=mc^2$ and display:\n\n$$\\int_0^1 x^2 dx$$");
     expect(html).toContain('class="katex"');

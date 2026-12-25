@@ -1,6 +1,7 @@
 import { endpoint } from './runtime.js';
 import { highlightCode } from "./code-highlight.js";
-import { marked } from "marked";
+import { isMermaid } from "./diagrams.js";
+import { Marked, marked } from "marked";
 import { translate } from "./i18n.js";
 import { recordedAutomations, isAutomationId, automationLines } from "./automation-data.js";
 import katex from "katex";
@@ -229,6 +230,7 @@ const renderFormula = (formula, displayMode, protectedBlocks) => stash(
 function renderMath(source, protectedBlocks = []) {
   let text = source.replace(/(```|~~~)[ \t]*([\w+#.-]*)[^\n`]*\r?\n([\s\S]*?)\1/g, (_, fence, lang, raw) => {
     const code = raw.replace(/\r?\n$/, "");
+    if (isMermaid(lang, code)) return stash(protectedBlocks, diagramMarkup(code));
     const content = highlightCode(code, lang.toLowerCase()) ?? escapeHtml(code);
     return stash(protectedBlocks, `<pre><code class="language-${escapeHtml(lang || "text")}">${content}</code></pre>`);
   });
@@ -328,11 +330,18 @@ export function renderAssistantMarkdown(source = "", { cwd = "", activities, t =
   return stripCjkSentinels(renderLinks(renderImages(html, cwd), cwd));
 }
 
+function diagramMarkup(text) {
+  return `<pre data-mermaid><code class="language-mermaid">${escapeHtml(text)}</code></pre>`;
+}
+
 export function renderFileMarkdown(source) {
-  const html = marked.parse(source, { async: false, gfm: true, breaks: false });
+  const parser = new Marked({ gfm:true, breaks:false, renderer:{
+    code({text,lang}) { return isMermaid(lang, text) ? diagramMarkup(text) : false; },
+  }});
+  const html = parser.parse(source, { async: false });
   return createDOMPurify.sanitize(html, {
     ALLOWED_TAGS: ["a", "blockquote", "br", "code", "del", "em", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "li", "ol", "p", "pre", "strong", "table", "tbody", "td", "th", "thead", "tr", "ul"],
-    ALLOWED_ATTR: ["href", "title", "start"],
+    ALLOWED_ATTR: ["href", "title", "start", "data-mermaid"],
     ALLOWED_URI_REGEXP: /^(?:https?:\/\/|mailto:)/i,
     ALLOW_ARIA_ATTR: false,
     ALLOW_DATA_ATTR: false,

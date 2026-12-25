@@ -1,3 +1,4 @@
+import { codeListing } from './diagrams.js';
 import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
 import katex from 'katex';
@@ -120,62 +121,17 @@ function wrap(node, className) {
   return box;
 }
 
-let diagrams;
-function loadDiagrams() {
-  return diagrams ??= new Promise((resolve,reject) => {
-    const script = document.createElement('script');
-    script.src = '/vendor/mermaid.min.js';
-    script.onerror = reject;
-    script.onload = () => {
-      try {
-        const engine = window.mermaid;
-        engine.initialize({startOnLoad:false, securityLevel:'strict',htmlLabels:false,
-          theme:matchMedia('(prefers-color-scheme: dark)').matches?'dark':'default',
-          suppressErrorRendering:true,maxTextSize:50000,maxEdges:500});
-        resolve(engine);
-      } catch (error) { reject(error); }
-    };
-    document.head.append(script);
-  });
-}
-
-async function diagram(pre,text,label) {
-  try {
-    const engine = await loadDiagrams();
-    if (!pre.isConnected) return;
-    const {svg} = await engine.render('chart'+crypto.randomUUID().replaceAll('-',''), text);
-    // SVG in an image cannot add event handlers or links to the reader DOM.
-    const img = new Image();
-    img.className = 'diagram';
-    img.alt = 'Mermaid';
-    const src = URL.createObjectURL(new Blob([svg],{type:'image/svg+xml'}));
-    try {
-      img.src = src;
-      await img.decode();
-      const width = /viewBox="[^"]*?\s+([\d.]+)\s+[\d.]+"|max-width:\s*([\d.]+)px/.exec(svg);
-      if (width) img.width = Math.ceil(Number(width[1] || width[2]));
-      wrap(pre,'scroller').replaceChildren(img);
-    } finally { URL.revokeObjectURL(src); }
-  } catch { label.textContent = 'Mermaid · 无法绘制，显示源码'; }
-}
+const labels = {
+  'Copy':'复制', 'Copied':'已复制', 'Copy failed':'复制失败', 'Source':'源码', 'Diagram':'图表',
+  'Mermaid · Could not render, showing source':'Mermaid · 无法绘制，显示源码',
+};
 
 function listing(code) {
   const lang = code.dataset.lang.toLowerCase(), pre = code.parentElement, text = code.textContent;
-  const bar = document.createElement('header'), label = document.createElement('span'), copy = document.createElement('button');
-  label.textContent = lang || 'text';
-  copy.textContent = '复制';
-  copy.onclick = async () => {
-    try { await navigator.clipboard.writeText(text); copy.textContent = '已复制'; }
-    catch { copy.textContent = '复制失败'; }
-    setTimeout(()=>{copy.textContent='复制';},1600);
-  };
-  bar.append(label,copy);
-  wrap(pre,'listing').prepend(bar);
-  if (lang === 'mermaid') void diagram(pre,text,label);
-  else {
-    const html = highlightCode(text,lang);
-    if (html) code.innerHTML = html;
-  }
+  const box = codeListing(pre,lang,key => labels[key]);
+  if (box.classList.contains('mermaid-block')) return;
+  const html = highlightCode(text,lang);
+  if (html) code.innerHTML = html;
 }
 
 window.renderMarkdownFile = (source,fileURL) => {
