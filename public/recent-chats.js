@@ -63,7 +63,11 @@ export function installRecentChats({state, t, titleOf, formatAge, openThread, sh
   const search = document.querySelector('#threadSearch');
   const scroll = list.parentElement;
   const groups = new Map();
-  const tabKey = 'webui-chat-tab';
+  // The tab is a local sidebar preference shared by all runtimes. The
+  // native store survives a new loopback port after the SSH tunnel reopens.
+  const tabKey = 'webui-chat-tab', nativeKey = 'thread:@chat-tab';
+  const native = window.webkit?.messageHandlers?.codexDrafts;
+  let chosen = false;
   let visible = false, timer, pressed = false, pending = false, release, previous = '';
   let searchTimer, searchRequest, navigation = 0;
   let projectScroll = 0, recentScroll = 0;
@@ -264,7 +268,6 @@ export function installRecentChats({state, t, titleOf, formatAge, openThread, sh
     else projectScroll = scroll.scrollTop;
     visible = recent;
     navigation++;
-    sessionStorage.setItem(tabKey,recent ? 'recent' : 'projects');
     for (const [i,tab] of tabs.entries()) {
       tab.setAttribute('aria-selected',String(i === Number(recent)));
       tab.tabIndex = i === Number(recent) ? 0 : -1;
@@ -277,7 +280,13 @@ export function installRecentChats({state, t, titleOf, formatAge, openThread, sh
     if (!recent) document.querySelector('#threadList .thread-item.active')?.scrollIntoView({block:'nearest'});
   }
   tabs.forEach((tab,i) => {
-    tab.onclick = () => selectTab(!!i);
+    tab.onclick = () => {
+      chosen = true;
+      const value = i ? 'recent' : 'projects';
+      try { localStorage.setItem(tabKey,value); } catch {}
+      try { native?.postMessage({key:nativeKey,value}).catch(()=>{}); } catch {}
+      selectTab(!!i);
+    };
     tab.onkeydown = event => {
       if (!['Home','End','ArrowLeft','ArrowRight'].includes(event.key)) return;
       event.preventDefault();
@@ -289,6 +298,22 @@ export function installRecentChats({state, t, titleOf, formatAge, openThread, sh
   document.addEventListener('visibilitychange',poll);
   search.addEventListener('input',searchChanged);
   window.addEventListener('webui-environments',poll);
-  selectTab(sessionStorage.getItem(tabKey) === 'recent');
+  let saved;
+  try {
+    saved = localStorage.getItem(tabKey);
+    if (!saved && sessionStorage.getItem(tabKey) === 'recent') {
+      saved = 'recent';
+      localStorage.setItem(tabKey,saved);
+    }
+  } catch {}
+  selectTab(saved === 'recent');
+  if (native) void (async () => {
+    try {
+      const value = await native.postMessage({key:nativeKey});
+      if (chosen || (value !== 'recent' && value !== 'projects')) return;
+      selectTab(value === 'recent');
+      localStorage.setItem(tabKey,value);
+    } catch { /* Keep the WebView selection. */ }
+  })();
   return {render};
 }

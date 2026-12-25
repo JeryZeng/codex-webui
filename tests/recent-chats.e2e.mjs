@@ -143,6 +143,35 @@ try {
   await open();
   await page.tap('#projectsTab');
   assert.equal(await page.textContent('#threadList .thread-item.active .thread-name'),remote+' chat 4');
+  // A new browser session has no sessionStorage, but retains its sidebar choice.
+  const reopen=async tab=>{
+    await page.evaluate(()=>sessionStorage.clear());
+    await page.reload();
+    await page.waitForFunction(()=>window.__codexWebuiDebug?.state.threads.length);
+    await open();
+    await page.locator('#'+tab+'Tab[aria-selected=true]').waitFor();
+  };
+  await page.tap('#recentTab');
+  await reopen('recent');
+  await row(remote,'t4').waitFor();
+  await page.tap('#projectsTab');
+  await reopen('projects');
+  assert.equal(await page.isVisible('#newTask'),true);
+
+  // Model an iOS tunnel reconnect with an empty WebView store.
+  let nativeTab='recent';
+  await page.exposeFunction('sidebarPreference',({key,value})=>{
+    if(key!=='thread:@chat-tab')return '';
+    if(value!==undefined)nativeTab=value;
+    return nativeTab;
+  });
+  await page.addInitScript(()=>{
+    window.webkit={messageHandlers:{codexDrafts:{postMessage:window.sidebarPreference}}};
+  });
+  await page.evaluate(()=>localStorage.clear());
+  await reopen('recent');
+  await page.tap('#projectsTab');
+  assert.equal(nativeTab,'projects');
   assert.deepEqual(errors,[]);
   console.log('PASS',engine.name(),'grouping, activity, pagination, legacy agents, offline, search, navigation and drafts');
 } finally {await browser.close()}
