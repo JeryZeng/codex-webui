@@ -19,6 +19,7 @@ try {
     source:{subAgent:{thread_spawn:{agent_path:'/root/worker'}}}};
   let agents=[];
   let limits={primary:{windowDurationMins:10080,usedPercent:30,resetsAt:null}};
+  let holdUsage=false, releaseUsage;
   await page.route('**/api/account',route=>route.fulfill({json:{type:'chatgpt',initials:'T'}}));
   await page.routeWebSocket('**/ws',ws=>{
     ws.onMessage(raw=>{
@@ -40,7 +41,11 @@ try {
         'turn/start':{turn:{id:'test'}},
       };
       if(['thread/start','turn/start','thread/queue/add','turn/steer','turn/interrupt','thread/name/set','thread/compact/start','host/thread/fork'].includes(method))actions.push({method,params});
-      ws.send(JSON.stringify({id,type:'rpc/result',result:results[method]||{data:[]}}));
+      const reply=JSON.stringify({id,type:'rpc/result',result:results[method]||{data:[]}});
+      if(holdUsage&&method==='account/rateLimits/read'){
+        holdUsage=false;
+        releaseUsage=()=>ws.send(reply);
+      }else ws.send(reply);
     });
     ws.send(JSON.stringify({type:'bridge/status',status:'connected'}));
   });
@@ -54,6 +59,9 @@ try {
   const waitFast=enabled=>page.waitForSelector('#fastButton:enabled[aria-pressed="'+enabled+'"]');
   await waitFast(false);
   await page.waitForSelector('#sidebarUsage:not([hidden])',{state:'attached'});
+  const weekly=page.locator('#composerWeekly');
+  assert.match(await weekly.innerText(),/70%/);
+  assert.equal(await weekly.locator('.weekly-reset').isVisible(),false);
   limits={
     primary:{windowDurationMins:10080,usedPercent:18,resetsAt:Date.UTC(2026,11,31,17,2)/1000},
     secondary:{windowDurationMins:300,usedPercent:40,resetsAt:Date.UTC(2026,11,25,3,5)/1000},
@@ -63,12 +71,39 @@ try {
   await page.waitForFunction(()=>document.querySelector('#statusLimits')?.textContent.includes('2027-01-01 01:02'));
   assert.match(await page.locator('#statusLimits').innerText(),/60%.*\n.*2026-12-25 11:05\s+.*82%.*\n.*2027-01-01 01:02/);
   await page.tap('#commandClose');
-  limits={primary:{windowDurationMins:10080,usedPercent:57,resetsAt:null}};
+  assert.match(await weekly.innerText(),/82%/);
+  assert.match(await weekly.locator('.weekly-reset').innerText(),/01-01 01:02/);
+  assert.equal(await weekly.locator('.weekly-track>span').evaluate(el=>el.style.width),'82%');
+  limits={secondary:{windowDurationMins:10080,usedPercent:57,resetsAt:null}};
   await prompt.fill('/status');
   await choose('status');
   await page.waitForFunction(()=>document.querySelector('#statusLimits')?.textContent.includes('43%'));
   assert.doesNotMatch(await page.locator('#statusLimits').innerText(),/1970|2027|2026|Resets|重置/);
   await page.tap('#commandClose');
+  assert.match(await weekly.innerText(),/43%/);
+  assert.equal(await weekly.locator('.weekly-reset').isVisible(),false);
+  holdUsage=true;
+  await prompt.fill('/status');
+  await choose('status');
+  await page.waitForSelector('#commandDialog[open]');
+  assert.ok(releaseUsage);
+  const notifyUsage=(limitId,usedPercent)=>page.evaluate(({limitId,usedPercent})=>{
+    window.__codexWebuiDebug.notify('account/rateLimits/updated',{rateLimits:{
+      limitId,secondary:{windowDurationMins:10080,usedPercent}
+    }});
+    return document.querySelector('#composerWeekly .weekly-label').textContent;
+  },{limitId,usedPercent});
+  assert.match(await notifyUsage('other',10),/43%/);
+  assert.match(await notifyUsage('codex',92),/8%/);
+  releaseUsage();
+  await page.tap('#commandClose');
+  assert.match(await weekly.innerText(),/8%/);
+  assert.equal(await weekly.locator('.weekly-track>span').evaluate(el=>el.style.width),'8%');
+  assert.match(await notifyUsage('codex',100),/\b0%/);
+  assert.equal(await weekly.locator('.weekly-track>span').evaluate(el=>el.style.width),'0%');
+  limits={primary:{windowDurationMins:300,usedPercent:13}};
+  await page.evaluate(()=>window.__codexWebuiDebug.notify('account/rateLimits/updated',{rateLimits:{limitId:'codex'}}));
+  await weekly.waitFor({state:'hidden'});
   await prompt.fill('draft');
   await fast.tap();
   await waitFast(true);

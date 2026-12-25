@@ -137,6 +137,8 @@ Object.assign(ZH_CN, {
   "No project folder for this chat": "此对话没有项目文件夹",
   "5 hours": "5 小时",
   "Weekly": "每周",
+  "Weekly: {percent} left": "周额度剩余 {percent}",
+  "Resets {time}": "{time} 重置",
   "{window}: {percent} remaining": "{window}：剩余 {percent}",
   "Resets at {time}": "重置时间：{time}",
   "Keyboard shortcuts": "键盘快捷键",

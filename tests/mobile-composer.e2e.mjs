@@ -10,15 +10,20 @@ try {
   });
   page.setDefaultTimeout(8000);
   await page.addInitScript(() => { window.codexMobileAdaptive = true; });
+  await page.route('**/api/account',route=>route.fulfill({json:{type:'chatgpt',initials:'T'}}));
   await page.routeWebSocket('**/ws', ws => {
     ws.onMessage(raw => {
-      const { id } = JSON.parse(raw);
-      ws.send(JSON.stringify({ id, type: 'rpc/result', result: { data: [] } }));
+      const { id,method } = JSON.parse(raw);
+      const result=method==='account/rateLimits/read'?{rateLimits:{
+        primary:{windowDurationMins:10080,usedPercent:0,resetsAt:Date.UTC(2030,10,20,12)/1000}
+      }}:{data:[]};
+      ws.send(JSON.stringify({ id, type: 'rpc/result', result }));
     });
     ws.send(JSON.stringify({ type: 'bridge/status', status: 'connected' }));
   });
   await page.goto(process.env.CODEX_WEBUI_TEST_URL || 'http://127.0.0.1:8899');
   await page.waitForFunction(() => window.__codexWebuiDebug?.state.connected);
+  await page.locator('#composerWeekly').waitFor();
   await page.focus('#prompt');
   // The 382px case also reproduces the reduced height with the keyboard open.
   for (const width of [382, 320, 360, 365, 375, 390, 420, 430, 442, 590, 680, 740, 820]) {
@@ -37,8 +42,12 @@ try {
           '.composer-footer button[data-composer-control], #modeButton, #modelButton, #contextUsage'
         )).map(node=>node.getBoundingClientRect()).filter(box=>box.width);
         const send=rect('#sendButton'), row=rect('.composer-footer');
+        const weekly=rect('#composerWeekly'),reset=document.querySelector('.weekly-reset');
         const buttons=controls.filter(box=>box.width>20);
         return {
+          weeklyFits:weekly.top>=rect('#composer').bottom && weekly.bottom<=innerHeight+1 &&
+            rect('.weekly-label').left>=weekly.left && rect('.weekly-reset').right<=weekly.right+0.1 &&
+            weekly.height<=17 && reset.scrollWidth<=reset.clientWidth && rect('.weekly-track').width>=20,
           fits:controls.every((box,i)=>box.left>=row.left && box.right<=row.right+0.1 &&
             (!i || controls[i-1].right<=box.left+0.1)),
           aligned:controls.every(box=>Math.abs(box.top+box.height/2-send.top-send.height/2)<1),
@@ -50,7 +59,7 @@ try {
         };
       },newChat);
       const detail=JSON.stringify({width,newChat,...metrics});
-      assert.ok(metrics.fits && metrics.aligned && metrics.arrowFits,detail);
+      assert.ok(metrics.fits && metrics.aligned && metrics.arrowFits && metrics.weeklyFits,detail);
       assert.ok(metrics.minTouch>=36 && metrics.gap>=10 && metrics.labelWidth>=20,detail);
       if (!newChat) assert.ok(metrics.labelFits,detail);
     }

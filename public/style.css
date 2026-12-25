@@ -444,6 +444,12 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 .composer-context-chip>button:hover{background:var(--app-hover);color:var(--app-text)}
 .composer-context-chip>button .icon-slot,.composer-context-chip>button .icon-slot>svg{width:12px;height:12px}
 .composer{position:relative;border-radius:22px;overflow:visible}
+.composer-weekly:not([hidden]){display:flex;align-items:center;justify-content:center;gap:8px;margin-top:4px;color:var(--app-text-secondary);font-size:12px;line-height:16px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.weekly-label{font-weight:500}
+.weekly-track{flex:0 1 52px;min-width:20px;height:4px;border-radius:4px;background:var(--app-border-default);overflow:hidden}
+.weekly-track>span{display:block;height:100%;background:var(--app-link);border-radius:inherit}
+.weekly-reset{flex:none;max-width:52%;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:360px){.composer-weekly:not([hidden]){font-size:11px;gap:6px}}
 .composer-autocomplete{position:absolute;left:0;bottom:calc(100% + 8px);z-index:45;width:min(420px,100%);max-height:min(360px,52vh);overflow-y:auto;padding:6px;border:1px solid var(--app-border-default);border-radius:12px;background:var(--app-panel);box-shadow:var(--app-elevation-shadow)}
 .composer-autocomplete[hidden]{display:none}
 .composer-autocomplete[data-type=slash]{max-height:min(360px,52dvh,var(--command-space,100dvh));overscroll-behavior:contain}

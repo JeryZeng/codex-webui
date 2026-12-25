@@ -171,6 +171,7 @@ async function loadAccount(refresh=false){
 }
 async function loadAccountUsage(){
   if(!state.connected||state.account?.type!=='chatgpt')return;
+  clearTimeout(accountUsageRefreshTimer);
   const requestId=accountUsageRequestGate.next();
   try{
     const usage=await rpc('account/rateLimits/read');
@@ -178,18 +179,37 @@ async function loadAccountUsage(){
     accountUsage=usage?.rateLimitsByLimitId?.codex??usage?.rateLimits;
     renderAccountUsage();
   }catch{/* Usage may be unavailable for this account or app-server version. */}
+  finally{if(accountUsageRequestGate.isCurrent(requestId))scheduleAccountUsageRefresh(30000)}
 }
-function scheduleAccountUsageRefresh(){
+// Other clients can spend the same quota without emitting a local notification.
+function scheduleAccountUsageRefresh(delay=500){
   clearTimeout(accountUsageRefreshTimer);
-  accountUsageRefreshTimer=setTimeout(loadAccountUsage,500);
+  if(!document.hidden&&state.connected&&state.account?.type==='chatgpt')
+    accountUsageRefreshTimer=setTimeout(loadAccountUsage,delay);
+}
+function updateAccountUsage(limits){
+  if(state.account?.type!=='chatgpt'||(limits?.limitId&&limits.limitId!=='codex'))return;
+  const week=[limits?.primary,limits?.secondary].find(item=>item?.windowDurationMins===10080);
+  if(!Number.isFinite(week?.usedPercent)){
+    scheduleAccountUsageRefresh();
+    return;
+  }
+  // An earlier /status read must not replace a newer push with its stale result.
+  accountUsageRequestGate.next();
+  accountUsage=limits;
+  renderAccountUsage();
+  scheduleAccountUsageRefresh(30000);
 }
 function renderAccountUsage(){
   const usage=$('#sidebarUsage');
+  const weekly=$('#composerWeekly');
   const windows=state.account?.type==='chatgpt'?[accountUsage?.primary,accountUsage?.secondary]:[];
   const limits=[];
   for(const row of usage.children){
     const window=windows.find(item=>item?.windowDurationMins===Number(row.dataset.duration));
     row.hidden=!Number.isFinite(window?.usedPercent);
+    const isWeekly=row.dataset.duration==='10080';
+    if(isWeekly)weekly.hidden=row.hidden;
     if(row.hidden)continue;
     const remaining=Math.max(0,Math.min(100,100-window.usedPercent));
     const value=new Intl.NumberFormat(document.documentElement.lang,{style:'percent',maximumFractionDigits:1}).format(remaining/100);
@@ -197,10 +217,18 @@ function renderAccountUsage(){
     const label=t('{window}: {percent} remaining',{window:t(row.dataset.label),percent:value});
     // Codex reports reset times in Unix seconds. Use the device's local clock.
     const resetAt=Number.isFinite(window.resetsAt)&&window.resetsAt>0 ? new Date(window.resetsAt*1000) : null;
-    const reset=resetAt&&Number.isFinite(resetAt.getTime())
-      ? t('Resets at {time}',{time:formatMessageTime(resetAt,new Date()).full.slice(0,-3)}) : '';
+    const time=resetAt&&Number.isFinite(resetAt.getTime())?formatMessageTime(resetAt,new Date(),t('Yesterday')):null;
+    const reset=time?t('Resets at {time}',{time:time.full.slice(0,-3)}):'';
     row.title=reset?label+'\n'+reset:label;
     limits.push(row.title);
+    if(isWeekly){
+      weekly.querySelector('.weekly-label').textContent=t('Weekly: {percent} left',{percent:value});
+      weekly.querySelector('.weekly-track>span').style.width=remaining+'%';
+      const resetLabel=weekly.querySelector('.weekly-reset');
+      resetLabel.hidden=!time;
+      resetLabel.textContent=time?t('Resets {time}',{time:time.short}):'';
+      weekly.title=row.title;
+    }
   }
   usage.hidden=!limits.length;
   const status=$('#statusLimits');
@@ -1489,6 +1517,11 @@ async function applyActiveReviewPatch(){const review=state.activeReview;if(!revi
 function applyTerminalInteraction(p){const itemId=String(p.itemId),current=state.activityItems.get(p.turnId)?.get(itemId);if(current?.type!=='commandExecution')return;let buffer=current.terminalInputBuffer||'',commands=[];for(const char of String(p.stdin||'')){if(char==='\r'||char==='\n'){const command=buffer.trim();if(command)commands.push(command);buffer='';continue}if(char==='\u0003'){buffer='';continue}if(char==='\b'||char==='\u007f'){buffer=buffer.slice(0,-1);continue}buffer+=char}const actions=[...(current.commandActions||[]),...commands.map(command=>({type:'unknown',command}))];upsertItem({...current,status:'inProgress',terminalInputBuffer:buffer,commandActions:actions},p.turnId)}
 
 function onNotification(method,p){
+  if(method==='account/rateLimits/updated'){
+    updateAccountUsage(p.rateLimits);
+    return;
+  }
+  if(method==='turn/completed')scheduleAccountUsageRefresh();
   if(method==='thread/queue/changed'){
     if(p.threadId===state.active?.id)queue.refresh();
     return;
@@ -1521,7 +1554,6 @@ function onNotification(method,p){
     else if(!turn?.querySelector('.context-compaction'))toast(t('Context compacted'));
     refreshWorkingIndicator(turn);
   }
-  else if(method==='account/rateLimits/updated'&&(!p.rateLimits?.limitId||p.rateLimits.limitId==='codex'))scheduleAccountUsageRefresh();
   else if(method==='thread/started'){addStartedThread(p.thread);renderThreads()}
   else if(method==='thread/name/updated')updateChatName(p.threadId,p.threadName??p.name??'');
   else if(method==='turn/started'){
@@ -1672,7 +1704,7 @@ function fitCommandMenu() {
   const space=$('#composer').getBoundingClientRect().top-$('.topbar').getBoundingClientRect().bottom-12;
   menu.style.setProperty('--command-space',Math.max(64,space)+'px');
 }
-new ResizeObserver(fitCommandMenu).observe($('#composer'));
+new ResizeObserver(fitCommandMenu).observe($('.composer-dock'));
 window.addEventListener('resize',fitCommandMenu);
 
 function renderComposerAutocomplete() {
@@ -2638,7 +2670,7 @@ document.addEventListener('visibilitychange',()=>{
   if(document.visibilityState==='visible'){
     scheduleAccountUsageRefresh();
     resumeConversation();
-  }
+  }else clearTimeout(accountUsageRefreshTimer);
 });
 window.addEventListener('pageshow',event=>{if(event.persisted)resumeConversation()});
 refreshLocalizedRuntime();
