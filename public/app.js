@@ -200,16 +200,42 @@ function updateAccountUsage(limits){
   renderAccountUsage();
   scheduleAccountUsageRefresh(30000);
 }
+const weekly=$('#composerWeekly'), weeklyDetails=$('#weeklyDetails');
+let weeklyPinned=false;
+function showWeeklyDetails(open,pinned=false){
+  weeklyPinned=pinned;
+  weeklyDetails.hidden=!open;
+  weekly.setAttribute('aria-expanded',String(open));
+}
+weekly.addEventListener('pointerenter',event=>{
+  if(event.pointerType==='mouse'&&!weeklyPinned)showWeeklyDetails(true);
+});
+weekly.addEventListener('pointerleave',()=>{
+  if(!weeklyPinned)showWeeklyDetails(false);
+});
+weekly.addEventListener('click',()=>showWeeklyDetails(!weeklyPinned,!weeklyPinned));
+weekly.addEventListener('blur',()=>showWeeklyDetails(false));
+document.addEventListener('pointerdown',event=>{
+  if(!weeklyDetails.hidden&&!weekly.contains(event.target))showWeeklyDetails(false);
+},true);
+document.addEventListener('keydown',event=>{
+  if(event.key==='Escape'&&!weeklyDetails.hidden){
+    showWeeklyDetails(false);
+    event.preventDefault();
+  }
+});
 function renderAccountUsage(){
   const usage=$('#sidebarUsage');
-  const weekly=$('#composerWeekly');
   const windows=state.account?.type==='chatgpt'?[accountUsage?.primary,accountUsage?.secondary]:[];
   const limits=[];
   for(const row of usage.children){
     const window=windows.find(item=>item?.windowDurationMins===Number(row.dataset.duration));
     row.hidden=!Number.isFinite(window?.usedPercent);
     const isWeekly=row.dataset.duration==='10080';
-    if(isWeekly)weekly.hidden=row.hidden;
+    if(isWeekly){
+      weekly.parentElement.hidden=row.hidden;
+      if(row.hidden)showWeeklyDetails(false);
+    }
     if(row.hidden)continue;
     const remaining=Math.max(0,Math.min(100,100-window.usedPercent));
     const value=new Intl.NumberFormat(document.documentElement.lang,{style:'percent',maximumFractionDigits:1}).format(remaining/100);
@@ -222,12 +248,11 @@ function renderAccountUsage(){
     row.title=reset?label+'\n'+reset:label;
     limits.push(row.title);
     if(isWeekly){
-      weekly.querySelector('.weekly-label').textContent=t('Weekly: {percent} left',{percent:value});
-      weekly.querySelector('.weekly-track>span').style.width=remaining+'%';
-      const resetLabel=weekly.querySelector('.weekly-reset');
-      resetLabel.hidden=!time;
-      resetLabel.textContent=time?t('Resets {time}',{time:time.short}):'';
-      weekly.title=row.title;
+      weekly.querySelector('.weekly-label').textContent=value;
+      weekly.style.setProperty('--weekly-percent',remaining);
+      const detail=t('Weekly: {percent} left',{percent:value});
+      weekly.setAttribute('aria-label',detail);
+      weeklyDetails.textContent=reset?detail+'\n'+reset:detail;
     }
   }
   usage.hidden=!limits.length;
@@ -1704,7 +1729,7 @@ function fitCommandMenu() {
   const space=$('#composer').getBoundingClientRect().top-$('.topbar').getBoundingClientRect().bottom-12;
   menu.style.setProperty('--command-space',Math.max(64,space)+'px');
 }
-new ResizeObserver(fitCommandMenu).observe($('.composer-dock'));
+new ResizeObserver(fitCommandMenu).observe($('#composer'));
 window.addEventListener('resize',fitCommandMenu);
 
 function renderComposerAutocomplete() {

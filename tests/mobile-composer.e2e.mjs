@@ -39,15 +39,14 @@ try {
         document.querySelector('#effortLabel').textContent=newChat?'Extra High':'High';
         const rect=s=>document.querySelector(s).getBoundingClientRect();
         const controls=Array.from(document.querySelectorAll(
-          '.composer-footer button[data-composer-control], #modeButton, #modelButton, #contextUsage'
+          '.composer-footer button[data-composer-control], #modeButton, #modelButton, #composerWeekly, #contextUsage'
         )).map(node=>node.getBoundingClientRect()).filter(box=>box.width);
         const send=rect('#sendButton'), row=rect('.composer-footer');
-        const weekly=rect('#composerWeekly'),reset=document.querySelector('.weekly-reset');
+        const weekly=rect('#composerWeekly'),ring=rect('.weekly-badge svg'),value=rect('.weekly-label');
         const buttons=controls.filter(box=>box.width>20);
         return {
-          weeklyFits:weekly.top>=rect('#composer').bottom && weekly.bottom<=innerHeight+1 &&
-            rect('.weekly-label').left>=weekly.left && rect('.weekly-reset').right<=weekly.right+0.1 &&
-            weekly.height<=17 && reset.scrollWidth<=reset.clientWidth && rect('.weekly-track').width>=20,
+          weeklyFits:weekly.top>=row.top && weekly.bottom<=row.bottom && ring.width===ring.height &&
+            ring.width>=12 && ring.right<value.left && value.right<=weekly.right,
           fits:controls.every((box,i)=>box.left>=row.left && box.right<=row.right+0.1 &&
             (!i || controls[i-1].right<=box.left+0.1)),
           aligned:controls.every(box=>Math.abs(box.top+box.height/2-send.top-send.height/2)<1),
@@ -65,6 +64,15 @@ try {
     }
   }
   await page.setViewportSize({width:382,height:290});
+  const quota=page.locator('#composerWeekly'),details=page.locator('#weeklyDetails');
+  await quota.tap();
+  await details.waitFor();
+  assert.match(await details.innerText(),/100%.*\n.*2030-/);
+  const popup=await details.boundingBox();
+  assert.ok(popup.x>=0 && popup.x+popup.width<=382 && popup.y>=0 && popup.y+popup.height<290);
+  await page.tap('#prompt');
+  await details.waitFor({state:'hidden'});
+  assert.equal(await page.locator('#prompt').inputValue(),'');
   for (const [button,menu] of [['#modeButton','#permissionMenu'],['#modelButton','#modelMenu']]) {
     await page.tap(button);
     await page.waitForSelector(menu);

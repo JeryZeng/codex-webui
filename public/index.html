@@ -139,6 +139,18 @@ __STYLES__
             </div>
           </div>
           <div class="composer-right">
+            <div class="weekly-control" data-i18n-ignore hidden>
+              <button type="button" id="composerWeekly" aria-expanded="false" aria-controls="weeklyDetails" aria-describedby="weeklyDetails">
+                <span class="weekly-badge">
+                  <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+                    <circle class="weekly-track" cx="7" cy="7" r="6"></circle>
+                    <circle class="weekly-progress" cx="7" cy="7" r="6" pathLength="100"></circle>
+                  </svg>
+                  <span class="weekly-label"></span>
+                </span>
+              </button>
+              <div id="weeklyDetails" role="tooltip" hidden></div>
+            </div>
             <span class="context-usage" id="contextUsage" role="img" tabindex="0" aria-label="Context usage" hidden>
               <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
                 <circle class="context-usage-track" cx="6" cy="6" r="5" pathLength="100"></circle>
@@ -151,11 +163,6 @@ __STYLES__
           </div>
         </div>
       </form>
-      <div class="composer-weekly" id="composerWeekly" data-i18n-ignore hidden>
-        <span class="weekly-label"></span>
-        <span class="weekly-track" aria-hidden="true"><span></span></span>
-        <span class="weekly-reset" hidden></span>
-      </div>
     </div>
   </main>
 

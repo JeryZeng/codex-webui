@@ -60,8 +60,10 @@ try {
   await waitFast(false);
   await page.waitForSelector('#sidebarUsage:not([hidden])',{state:'attached'});
   const weekly=page.locator('#composerWeekly');
-  assert.match(await weekly.innerText(),/70%/);
-  assert.equal(await weekly.locator('.weekly-reset').isVisible(),false);
+  const details=page.locator('#weeklyDetails');
+  const percentage=()=>weekly.evaluate(el=>el.style.getPropertyValue('--weekly-percent'));
+  assert.equal(await weekly.innerText(),'70%');
+  assert.equal(await details.isVisible(),false);
   limits={
     primary:{windowDurationMins:10080,usedPercent:18,resetsAt:Date.UTC(2026,11,31,17,2)/1000},
     secondary:{windowDurationMins:300,usedPercent:40,resetsAt:Date.UTC(2026,11,25,3,5)/1000},
@@ -71,9 +73,13 @@ try {
   await page.waitForFunction(()=>document.querySelector('#statusLimits')?.textContent.includes('2027-01-01 01:02'));
   assert.match(await page.locator('#statusLimits').innerText(),/60%.*\n.*2026-12-25 11:05\s+.*82%.*\n.*2027-01-01 01:02/);
   await page.tap('#commandClose');
-  assert.match(await weekly.innerText(),/82%/);
-  assert.match(await weekly.locator('.weekly-reset').innerText(),/01-01 01:02/);
-  assert.equal(await weekly.locator('.weekly-track>span').evaluate(el=>el.style.width),'82%');
+  assert.equal(await weekly.innerText(),'82%');
+  await weekly.tap();
+  await details.waitFor();
+  assert.match(await details.innerText(),/82%.*\n.*2027-01-01 01:02/);
+  assert.equal(await percentage(),'82');
+  await weekly.tap();
+  await details.waitFor({state:'hidden'});
   limits={secondary:{windowDurationMins:10080,usedPercent:57,resetsAt:null}};
   await prompt.fill('/status');
   await choose('status');
@@ -81,7 +87,7 @@ try {
   assert.doesNotMatch(await page.locator('#statusLimits').innerText(),/1970|2027|2026|Resets|重置/);
   await page.tap('#commandClose');
   assert.match(await weekly.innerText(),/43%/);
-  assert.equal(await weekly.locator('.weekly-reset').isVisible(),false);
+  assert.doesNotMatch(await details.textContent(),/2027|Resets|重置/);
   holdUsage=true;
   await prompt.fill('/status');
   await choose('status');
@@ -98,9 +104,9 @@ try {
   releaseUsage();
   await page.tap('#commandClose');
   assert.match(await weekly.innerText(),/8%/);
-  assert.equal(await weekly.locator('.weekly-track>span').evaluate(el=>el.style.width),'8%');
+  assert.equal(await percentage(),'8');
   assert.match(await notifyUsage('codex',100),/\b0%/);
-  assert.equal(await weekly.locator('.weekly-track>span').evaluate(el=>el.style.width),'0%');
+  assert.equal(await percentage(),'0');
   limits={primary:{windowDurationMins:300,usedPercent:13}};
   await page.evaluate(()=>window.__codexWebuiDebug.notify('account/rateLimits/updated',{rateLimits:{limitId:'codex'}}));
   await weekly.waitFor({state:'hidden'});

@@ -444,12 +444,6 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 .composer-context-chip>button:hover{background:var(--app-hover);color:var(--app-text)}
 .composer-context-chip>button .icon-slot,.composer-context-chip>button .icon-slot>svg{width:12px;height:12px}
 .composer{position:relative;border-radius:22px;overflow:visible}
-.composer-weekly:not([hidden]){display:flex;align-items:center;justify-content:center;gap:8px;margin-top:4px;color:var(--app-text-secondary);font-size:12px;line-height:16px;font-variant-numeric:tabular-nums;white-space:nowrap}
-.weekly-label{font-weight:500}
-.weekly-track{flex:0 1 52px;min-width:20px;height:4px;border-radius:4px;background:var(--app-border-default);overflow:hidden}
-.weekly-track>span{display:block;height:100%;background:var(--app-link);border-radius:inherit}
-.weekly-reset{flex:none;max-width:52%;overflow:hidden;text-overflow:ellipsis}
-@media(max-width:360px){.composer-weekly:not([hidden]){font-size:11px;gap:6px}}
 .composer-autocomplete{position:absolute;left:0;bottom:calc(100% + 8px);z-index:45;width:min(420px,100%);max-height:min(360px,52vh);overflow-y:auto;padding:6px;border:1px solid var(--app-border-default);border-radius:12px;background:var(--app-panel);box-shadow:var(--app-elevation-shadow)}
 .composer-autocomplete[hidden]{display:none}
 .composer-autocomplete[data-type=slash]{max-height:min(360px,52dvh,var(--command-space,100dvh));overscroll-behavior:contain}
@@ -488,6 +482,15 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 .model-trigger #modelLabel{min-width:0;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--app-text-secondary);font-variant-numeric:tabular-nums}
 .model-trigger #effortLabel{color:var(--app-text-secondary);white-space:nowrap}
 .model-trigger .chevron{margin-left:0}
+.weekly-control{position:relative;flex:none;color:var(--mobile-blue,#1967c9)}
+@media(prefers-color-scheme:dark){.weekly-control{color:var(--mobile-blue,#74b6ff)}}
+#composerWeekly{display:grid;place-items:center;height:32px;color:inherit;border-radius:20px;touch-action:manipulation}
+.weekly-badge{display:flex;align-items:center;gap:5px;padding:4px 7px;border-radius:999px;background:color-mix(in srgb,currentColor 11%,transparent);font-size:12px;font-weight:550;line-height:16px;font-variant-numeric:tabular-nums;white-space:nowrap}
+#composerWeekly:is(:hover,:focus-visible,[aria-expanded=true]) .weekly-badge{background:color-mix(in srgb,currentColor 19%,transparent)}
+.weekly-badge svg{flex:none;width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;transform:rotate(-90deg)}
+.weekly-track{opacity:.22}
+.weekly-progress{stroke-dasharray:100;stroke-dashoffset:calc(100 - var(--weekly-percent,0));transition:stroke-dashoffset 120ms ease-out}
+#weeklyDetails{position:absolute;z-index:80;left:50%;bottom:calc(100% + 5px);transform:translateX(-50%);width:max-content;max-width:min(210px,72vw);padding:8px 11px;border:1px solid var(--app-border-default);border-radius:10px;box-shadow:var(--app-elevation-shadow);background:var(--app-panel);color:var(--app-text);font-size:12px;line-height:18px;text-align:center;white-space:pre-line;pointer-events:none}
 .context-usage{position:relative;width:18px;height:28px;display:inline-flex;flex:0 0 18px;align-items:center;justify-content:center;color:var(--app-text-tertiary);outline:none}
 .context-usage[hidden]{display:none}
 .context-usage svg{width:12px;height:12px;overflow:visible;fill:none;stroke:currentColor;stroke-width:2}
@@ -580,10 +583,14 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 }
 @media(max-width:420px){.composer-dock{padding-top:4px}}
 @media(max-width:360px){.context-usage{display:none}}
+@media(max-width:350px){.composer-footer:has(.weekly-control:not([hidden])){padding-inline:4px;gap:2px}}
 
 /* Measure the available row, including when the conversation sidebar is docked. */
 @container composer-tools (max-width:560px){
   .dictation-control{display:none}
+  #composerWeekly{height:36px}
+  .weekly-badge{font-size:11px;padding:4px 5px;gap:4px}
+  .weekly-badge svg{width:12px;height:12px}
   .composer-left,.composer-right{gap:8px}
   .composer-left{flex:1}
   .composer-right,.permission-picker{flex:none}
@@ -607,6 +614,26 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
   .model-trigger{gap:4px;padding-inline:0}
   .approval-control{width:36px}
   .approval-control .chevron{display:none}
+}
+@container composer-tools (max-width:480px){
+  .composer-footer:has(.weekly-control:not([hidden])) .composer-project-control{width:36px;justify-content:center}
+  .composer-footer:has(.weekly-control:not([hidden])) .composer-project-control :is(#composerProjectLabel,.chevron){display:none}
+}
+@container composer-tools (max-width:419px){
+  .composer-footer:has(.weekly-control:not([hidden])){
+    .composer-left,.composer-right{gap:4px}
+    .approval-control{width:36px}
+    .approval-control .chevron{display:none}
+    .model-trigger{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:15px 15px;gap:0 3px;padding:0;align-content:center;font-size:12px;line-height:15px;text-align:left}
+    .model-trigger #effortLabel{grid-row:2;max-width:100%;font-size:11px;color:var(--app-text-tertiary)}
+    .model-trigger .chevron{grid-column:2;grid-row:1/3}
+  }
+}
+@container composer-tools (max-width:315px){
+  .composer-footer:has(.weekly-control:not([hidden])){
+    .composer-left,.composer-right{gap:1px}
+    .model-trigger .chevron{display:none}
+  }
 }
 @container composer-tools (max-width:260px){
   .context-usage,.model-trigger .chevron{display:none}
