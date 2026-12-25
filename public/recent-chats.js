@@ -57,7 +57,7 @@ function recentRows(threads, additional, selected) {
   return {rows, count:sorted.filter(active).length, more:rows.length < sorted.length};
 }
 
-export function installRecentChats({state, t, titleOf, formatAge, openThread, showProject, flushDrafts}) {
+export function installRecentChats({state, t, titleOf, formatAge, openThread, showProject}) {
   const list = document.querySelector('#recentThreads');
   const tabs = ['#projectsTab','#recentTab'].map(selector => document.querySelector(selector));
   const search = document.querySelector('#threadSearch');
@@ -175,12 +175,14 @@ export function installRecentChats({state, t, titleOf, formatAge, openThread, sh
     const ticket = ++navigation;
     if (group.id === here) return openThread(thread.id);
     if (group.offline) {
+      const row = list.querySelector('[data-key="'+CSS.escape(group.id+':'+thread.id)+'"]');
+      row?.setAttribute('aria-busy','true');
       await refresh(group);
+      row?.removeAttribute('aria-busy');
       if (group.offline || group.loading) return;
     }
-    await flushDrafts();
     if (!visible || navigation !== ticket || groups.get(group.id) !== group) return;
-    await switchRuntime(group.id,thread.id);
+    await switchRuntime(group.id,thread.id,titleOf(thread));
   }
   function section(view) {
     const group = groups.get(view.id);

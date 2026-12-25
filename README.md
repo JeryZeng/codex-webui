@@ -177,6 +177,12 @@ To browse and preview files on every Windows drive mounted under `/mnt/<letter>`
 
 Windows must allow WSL interoperability. If the installed CLI supports `app-server proxy`, WebUI can also join the Windows user's shared daemon over stdio. To test switching against an enabled instance run `node tests/runtime-switch.e2e.mjs` with `CODEX_WEBUI_TEST_URL` set to the server URL.
 
+## Sharing model preferences
+
+Devices connected to the same WebUI share each conversation’s model, reasoning effort and Fast setting. New chats inherit the last explicit selection in that environment. Existing chats keep their saved choices or use the configured defaults. The gateway does not import legacy browser preferences.
+
+Changes apply on the next submission. Running turns continue, and queued messages in a thread share Codex’s native future-turn settings. The gateway stores preferences per environment under `~/.config/codex-webui/model-preferences/` and respects `XDG_CONFIG_HOME`. Drafts and the last open conversation stay on the device.
+
 ## Remote SSH and Docker environments
 
 1. As the account running WebUI, verify the SSH host fingerprint and configure non-interactive public-key login. SSH aliases in `~/.ssh/config` work. The selected Unix host or container needs a shell, Node.js 20+, a writable `/tmp` and a signed-in Codex CLI.

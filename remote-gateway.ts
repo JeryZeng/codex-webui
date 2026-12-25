@@ -1,3 +1,4 @@
+import { modelPreferences } from "./model-preferences";
 import { createHash } from "node:crypto";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -195,6 +196,10 @@ class Link {
           else headers["content-type"] = "application/json; charset=utf-8";
           if (/^\d+$/.test(frame.headers["content-length"])) headers["content-length"] = frame.headers["content-length"];
           res.writeHead(frame.status,headers);
+          if (url.pathname === "/api/events" && frame.status === 200) {
+            res.once("close", modelPreferences.watch(this.target.env.id,
+              message => res.write("data: " + JSON.stringify(message) + "\n\n")));
+          }
         } else if (frame.kind === "data" && res.headersSent) {
           const output = this.child?.stdout;
           if (!res.write(Buffer.from(frame.data,"base64")) && output && !output.isPaused()) {
@@ -217,13 +222,30 @@ class Link {
   }
   socket(ws:WebSocket, path:string) {
     const id = ++this.seq;
+    const bridge = path.split("?")[0] === "/ws";
+    let gzip = false;
     this.streams.set(id, frame => {
       if (ws.readyState !== WebSocket.OPEN) return;
-      if (frame.kind === "data") ws.send(frame.binary ? Buffer.from(frame.data,"base64") : frame.data);
-      else ws.close(1011,"Remote disconnected");
+      if (frame.kind !== "data") return ws.close(1011,"Remote disconnected");
+      // Older agents stay alive across gateway upgrades. Compress their text
+      // replies here, and pass through already compressed frames unchanged.
+      if (gzip && !frame.binary && frame.data.length >= 16384)
+        ws.send(gzipSync(frame.data,{level:1}));
+      else ws.send(frame.binary ? Buffer.from(frame.data,"base64") : frame.data);
     });
+    if (bridge) {
+      ws.once("close", modelPreferences.watch(this.target.env.id,
+        message => ws.send(JSON.stringify(message))));
+    }
     this.send({kind:"open",id,path});
-    ws.on("message",(value,binary) => this.send({kind:"data",id,binary,data:value.toString(binary?"base64":"utf8")}));
+    ws.on("message",(value,binary) => {
+      const data = value.toString(binary?"base64":"utf8");
+      if (bridge && !gzip && !binary && data.length < 4096) {
+        try { gzip = JSON.parse(data)?.acceptEncoding === "gzip"; }
+        catch { /* The agent handles malformed requests. */ }
+      }
+      this.send({kind:"data",id,binary,data});
+    });
     ws.on("close", () => this.release(id));
     ws.on("error", () => ws.terminate());
   }

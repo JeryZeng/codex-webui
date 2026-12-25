@@ -73,6 +73,34 @@ await page.evaluate(()=>{
   if(!explore.closest('[data-turn-id]').querySelector('[data-worked-for-divider]').hidden)
     throw new Error('Without a final answer the process must remain visible');
   const cmd=id=>({id,type:'commandExecution',command:id,status:'completed',aggregatedOutput:id,exitCode:0});
+  const continued={id:'continued',status:'inProgress'};
+  const early={...final,id:'early',text:'More work follows'};
+  const later={...before,id:'later',text:'Still working'};
+  const first=cmd('initial-cmd'), next=cmd('following-cmd');
+  api.syncTurnSnapshot({...continued,items:[first,early]});
+  const timeline=document.querySelector('[data-turn-id="continued"]');
+  const checkOrder=()=>{
+    const steps=[...timeline.querySelector('.turn-event-stream').children].map(node=>
+      node.querySelector('[data-item-id]')?.dataset.itemId || node.textContent.trim());
+    if(steps.join('|')!=='initial-cmd|More work follows|following-cmd|Still working')
+      throw new Error('Early final_answer pinned after newer activity: '+steps);
+  };
+  for(const item of [next,later])api.notify('item/completed',{turnId:continued.id,item});
+  checkOrder();
+  const progress=[first,early,next,later];
+  api.syncTurnSnapshot({...continued,items:progress});
+  checkOrder();
+  api.notify('turn/completed',{turn:{...continued,status:'completed',items:[...progress,{...final,id:'last'}]}});
+  checkOrder();
+  if(timeline.querySelectorAll('.turn-final-slot .message-text').length!==1 || timeline.querySelector('.turn-final-slot .message-text')?.dataset.raw!=='Done')throw new Error('More than one final answer');
+  const many=Array.from({length:30},(_,i)=>cmd('lazy'+i));
+  api.syncTurnSnapshot({id:'deferred',status:'completed',items:[...many,{...final,id:'lazy-answer'}]});
+  const deferred=document.querySelector('[data-turn-id="deferred"]');
+  deferred.querySelector('[data-worked-for-divider]').click();
+  deferred.querySelector('.activity-summary').click();
+  const last=deferred.querySelector('[data-item-id="lazy29"]');
+  last.click();
+  if(last.nextElementSibling.querySelector('pre')?.textContent!=='lazy29')throw new Error('Missing deferred output');
   const live = (method,item) => api.notify('item/'+method,{turnId:'live-group',item});
   const empty = id => ({id,type:'reasoning',summary:[],content:[]});
   for (let n=0; n<10; n++) {
@@ -125,6 +153,8 @@ await page.evaluate(()=>{
   const commands=items=>api.syncTurnSnapshot({id:'commands',status:'completed',items:items.map(cmd)});
   commands(['second','first']);
   commands(['first','second']);
+  const commandGroup=document.querySelector('[data-turn-id="commands"] .activity-summary');
+  if(commandGroup.getAttribute('aria-expanded')==='false')commandGroup.click();
   const rows=document.querySelectorAll('[data-turn-id="commands"] .activity-item');
   if(document.querySelector('[data-turn-id="commands"] .activity-summary-copy').textContent!=='Ran second')
     throw new Error('Preview did not follow reordered history');

@@ -1200,6 +1200,7 @@ html.mobile-device.mobile-wide{--sidebar-w:clamp(210px,29vw,260px)}
 .recent-heading .sidebar-project-chevron{opacity:.7}
 .recent-heading small,.recent-thread time{flex:none;color:var(--app-text-secondary);font-size:11px;font-variant-numeric:tabular-nums}
 .recent-thread{padding-left:32px;cursor:pointer}
+.recent-thread[aria-busy=true]{opacity:.65;cursor:progress}
 .recent-waiting{position:absolute;left:12px;text-align:center;font-size:12px;font-weight:600;color:var(--accent)}
 .recent-more,.recent-empty{display:block;width:100%;padding:8px 8px 8px 32px;border-radius:10px;color:var(--app-text-secondary);font-size:12px;text-align:left}
 .recent-more:hover{background:var(--app-hover);color:var(--app-text)}

@@ -1,3 +1,4 @@
+import { sharedModels } from './model-preferences.js';
 import { installVoice } from './voice.js';
 import { scheduledTasks } from './scheduled-tasks.js';
 import { automationCards } from './automation-cards.js';
@@ -106,7 +107,19 @@ function connect(bridge){
   const fallback=()=>fallbackToSse(ws);
   state.wsFallbackTimer=setTimeout(fallback,WS_CONNECT_TIMEOUT_MS);
   ws.onopen=()=>{if(state.ws===ws)setStatus('connecting','Connecting to Codex')};
-  ws.onmessage=(event)=>{if(state.ws!==ws)return;try{const message=JSON.parse(event.data);clearWsFallbackTimer();handle(message)}catch{fallback()}};
+  // Keep notifications in wire order while a large history reply is decoding.
+  let incoming=Promise.resolve();
+  ws.onmessage=({data})=>{
+    incoming=incoming.then(async()=>{
+      if(state.ws!==ws)return;
+      const raw=typeof data==='string' ? data :
+        await new Response(data.stream().pipeThrough(new DecompressionStream('gzip'))).text();
+      if(state.ws!==ws)return;
+      const message=JSON.parse(raw);
+      clearWsFallbackTimer();
+      handle(message);
+    }).catch(fallback);
+  };
   ws.onerror=fallback;ws.onclose=fallback;
   if(ws.readyState>=WebSocket.CLOSING){fallback();return}
   for(const event of bridge?.pending??[])ws.onmessage?.(event);
@@ -114,7 +127,13 @@ function connect(bridge){
 function rpc(method,params={}){
   const id=state.rpcId++;
   if(state.transport==='sse')return postBridge('/api/rpc',{id,method,params}).then(message=>{if(message.type!=='rpc/result')throw createBridgeError(message.error||'Codex bridge request failed',message.code);return message.result});
-  if(state.ws?.readyState===WebSocket.OPEN){try{state.ws.send(JSON.stringify({type:'rpc',id,method,params}));return new Promise((resolve,reject)=>state.pending.set(id,{resolve,reject}))}catch{fallbackToSse(state.ws);return Promise.reject(transportSwitchError())}}
+  if(state.ws?.readyState===WebSocket.OPEN){
+    const compress=typeof DecompressionStream==='function' && ['thread/turns/list','host/thread/live','thread/read'].includes(method);
+    try{
+      state.ws.send(JSON.stringify({type:'rpc',id,method,params,acceptEncoding:compress?'gzip':undefined}));
+      return new Promise((resolve,reject)=>state.pending.set(id,{resolve,reject}));
+    }catch{fallbackToSse(state.ws)}
+  }
   return Promise.reject(transportSwitchError());
 }
 function respondToCodex(requestId,result,error,requestKey){
@@ -124,6 +143,7 @@ function respondToCodex(requestId,result,error,requestKey){
   return Promise.reject(transportSwitchError());
 }
 function handle(message){
+  if(message.type==='model/preferences'){modelPrefs.receive(message);return}
   if(message.type==='bridge/status'){
     if(Array.isArray(message.requests))restoreRequests(message.requests);
     if(message.status==='disconnected'){voice.end();restoreRequests([])}
@@ -346,11 +366,47 @@ const reasoningLabels={none:'None',minimal:'Minimal',low:'Low',medium:'Medium',h
 function reasoningLabel(value){return t(reasoningLabels[value]||String(value||'Medium'))}
 function modelDisplay(model,stripPrefix=false){const value=String(model?.displayName||model?.model||state.selectedModel||'Select model').trim();if(!stripPrefix)return value;return value.replace(/^GPT-/i,'').trim()||value}
 function selectedModel(){return state.models.find(x=>x.model===state.selectedModel)}
-function renderModels(){
-  const saved=preferences.getItem('codex-webui-model'),selection=selectModelState(state.models,saved,state.config.defaults);state.selectedModel=selection.model;
-  updateEfforts(selection.effort);syncModelLabel();renderModelMenuMain();
+const modelPrefs = sharedModels({
+  fetch:apiFetch, current:()=>state.active?.id,
+  changed:()=>{if(state.models.length)renderModels()},
+  warn:()=>toast(t('Could not sync model settings. Check your connection and try again.'),5000),
+});
+function modelChoice() {
+  return {model:state.selectedModel, effort:$('#effortSelect').value, fast:state.fast};
 }
-function chooseModel(model,keepOpen=false){const previous=$('#effortSelect').value;state.selectedModel=model;preferences.setItem('codex-webui-model',model);updateEfforts(previous);syncModelLabel();if(keepOpen)renderModelMenuMain();else closeModelMenu();toast(`Model: ${modelDisplay(selectedModel())}`)}
+function saveModelChoice() {
+  const choice=modelChoice();
+  if(modelPrefs.enabled) return modelPrefs.save(state.active?.id,choice);
+  // Compatibility with a cached page or gateway without preference events.
+  preferences.setItem('codex-webui-model',choice.model);
+  preferences.setItem('codex-webui-effort:'+choice.model,choice.effort);
+  preferences.setItem('codex-webui-fast:'+choice.model,String(choice.fast));
+}
+function renderModels(){
+  if(!state.models.length)return;
+  const saved=modelPrefs.enabled ? modelPrefs.selected() : {model:preferences.getItem('codex-webui-model')};
+  const selection=selectModelState(state.models,saved?.model,state.config.defaults);
+  state.selectedModel=selection.model;
+  const choice=saved?.model===selection.model?saved:null;
+  const localEffort=!modelPrefs.enabled && preferences.getItem('codex-webui-effort:'+selection.model);
+  updateEfforts(choice?.effort || localEffort || selection.effort);
+  state.fast=modelPrefs.enabled ? !!choice?.fast : preferences.getItem('codex-webui-fast:'+selection.model)==='true';
+  syncModelLabel();
+  if(!$('#modelMenu').hidden && $('#modelMenu .model-list'))renderModelSubmenu();
+  else renderModelMenuMain();
+}
+function chooseModel(model,keepOpen=false){
+  const remembered=modelPrefs.enabled ? modelPrefs.remembered(model) : {
+    effort:preferences.getItem('codex-webui-effort:'+model), fast:preferences.getItem('codex-webui-fast:'+model)==='true',
+  };
+  state.selectedModel=model;
+  updateEfforts(remembered?.effort || $('#effortSelect').value);
+  state.fast=!!remembered?.fast;
+  syncModelLabel();
+  saveModelChoice();
+  if(keepOpen)renderModelMenuMain();else closeModelMenu();
+  toast(`Model: ${modelDisplay(selectedModel())}`);
+}
 function syncModelLabel(){
   const model=selectedModel();
   $('#modelLabel').textContent=modelDisplay(model,true);
@@ -361,24 +417,24 @@ function supportsFast(model){
   return model?.serviceTiers?.some(tier=>tier.id==='priority')
     ?? model?.additionalSpeedTiers?.includes('fast') ?? false;
 }
-const fastKey=()=>`codex-webui-fast:${state.selectedModel}`;
 function syncFastButton(){
   const button=$('#fastButton'), supported=supportsFast(selectedModel());
-  state.fast=supported && preferences.getItem(fastKey())==='true';
+  state.fast=supported && !!state.fast;
   button.disabled=!supported;
   button.setAttribute('aria-pressed',String(state.fast));
   button.title=t(!supported?'Fast unavailable for this model':state.fast?'Fast on':'Toggle faster responses with increased usage');
 }
 function toggleFast(){
   if(!supportsFast(selectedModel())){toast(t('Fast unavailable for this model'));return}
-  preferences.setItem(fastKey(),String(!state.fast));
+  state.fast=!state.fast;
   syncFastButton();
+  saveModelChoice();
   toast(t(state.fast?'Fast on for future messages · Increased usage':'Fast off for future messages'));
 }
 $('#fastButton').onclick=toggleFast;
 function updateEfforts(preferred){
   const model=selectedModel(),effort=$('#effortSelect');effort.innerHTML='';
-  const supported=model?.supportedReasoningEfforts||[{reasoningEffort:'medium'}],values=supported.map(item=>item.reasoningEffort).filter(Boolean),saved=preferences.getItem(`codex-webui-effort:${state.selectedModel}`),selected=[saved,preferred,model?.defaultReasoningEffort,values[0],'medium'].find(value=>values.includes(value))||'medium';
+  const supported=model?.supportedReasoningEfforts||[{reasoningEffort:'medium'}],values=supported.map(item=>item.reasoningEffort).filter(Boolean),selected=[preferred,model?.defaultReasoningEffort,values[0],'medium'].find(value=>values.includes(value))||'medium';
   for(const value of values.length?values:['medium']){const option=document.createElement('option');option.value=value;option.textContent=value;option.selected=value===selected;effort.append(option)}
   $('#effortLabel').textContent=reasoningLabel(effort.value);
 }
@@ -387,7 +443,7 @@ function renderContextUsage(){const indicator=$('#contextUsage'),usage=state.act
 function menuTitle(text,back=false){return `<div class="model-menu-title-row">${back?`<button type="button" class="model-menu-back" id="modelMenuBack" aria-label="Back">${codexIcon('chevronLeft')}</button>`:''}<div class="model-menu-title">${escapeHtml(text)}</div></div>`}
 function renderModelMenuMain(){const menu=$('#modelMenu'),model=selectedModel(),effort=$('#effortSelect');menu.innerHTML=`<div class="model-menu-view model-menu-view-main">${menuTitle('Reasoning')}<div class="model-menu-list" data-model-menu-efforts></div><div class="model-menu-separator"></div><button type="button" class="model-submenu-button" id="modelSubmenuButton"><span>Model</span><span class="model-submenu-value">${escapeHtml(modelDisplay(model))}</span>${codexIcon('chevronRight')}</button></div>`;const list=menu.querySelector('[data-model-menu-efforts]');for(const option of effort.options){const button=document.createElement('button');button.type='button';button.className='model-effort-row';button.dataset.value=option.value;button.setAttribute('aria-checked',String(option.selected));button.innerHTML=`<span>${escapeHtml(reasoningLabel(option.value))}</span><span class="model-check">${option.selected?codexIcon('check'):''}</span>`;button.onclick=()=>chooseEffort(option.value);list.append(button)}menu.querySelector('#modelSubmenuButton').onclick=renderModelSubmenu}
 function renderModelSubmenu(){const menu=$('#modelMenu');menu.innerHTML=`<div class="model-menu-view model-menu-view-models">${menuTitle('Model',true)}<div class="model-menu-list model-list"></div></div>`;menu.querySelector('#modelMenuBack').onclick=renderModelMenuMain;const list=menu.querySelector('.model-list');for(const model of state.models){const button=document.createElement('button');button.type='button';button.className='model-option';button.role='menuitemradio';button.dataset.model=model.model;button.setAttribute('aria-checked',String(model.model===state.selectedModel));button.innerHTML=`<span class="model-option-copy"><strong>${escapeHtml(modelDisplay(model))}</strong>${model.description?`<small>${escapeHtml(model.description)}</small>`:''}</span><span class="model-check">${model.model===state.selectedModel?codexIcon('check'):''}</span>`;button.onclick=()=>chooseModel(model.model);list.append(button)}}
-function chooseEffort(value){const effort=$('#effortSelect');if(![...effort.options].some(option=>option.value===value))return;effort.value=value;$('#effortLabel').textContent=reasoningLabel(value);preferences.setItem(`codex-webui-effort:${state.selectedModel}`,value);closeModelMenu();toast(`Reasoning: ${reasoningLabel(value)}`)}
+function chooseEffort(value){const effort=$('#effortSelect');if(![...effort.options].some(option=>option.value===value))return;effort.value=value;$('#effortLabel').textContent=reasoningLabel(value);saveModelChoice();closeModelMenu();toast(`Reasoning: ${reasoningLabel(value)}`)}
 function openModelMenu(view='main'){if(view==='models')renderModelSubmenu();else renderModelMenuMain();$('#modelMenu').hidden=false;$('#modelButton').setAttribute('aria-expanded','true')}
 function toggleModelMenu(){const menu=$('#modelMenu');if(menu.hidden)openModelMenu();else closeModelMenu()}
 function closeModelMenu(){const menu=$('#modelMenu');menu.hidden=true;$('#modelButton').setAttribute('aria-expanded','false')}
@@ -614,7 +670,7 @@ async function restoreLastThread() {
 function startNewTask(){
   const wasReading=Boolean(state.active||$('#conversation').getAttribute('aria-busy')==='true');
   setMobileSidebarOpen(false);
-  resetActiveThreadSync();beginComposerDraft();setActiveTurnId('');rememberActiveThread(null);state.active=null;state.composerMentions=[];state.turnWindow=null;clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();$('#threadTitle').textContent=t('New task');$('#threadPath').textContent=state.projectless?'':$('#projectPath').textContent;openNewDraft();setPlanMode(false);syncProjectControl();renderContextTray();renderContextUsage();resizePrompt();if(!$('#summaryPanel').hidden)syncSummaryPanel();showEmpty();if(wasReading)revealScene($('#conversation'),'back');renderThreads();renderSideFiles();$('#prompt').focus()
+  resetActiveThreadSync();beginComposerDraft();setActiveTurnId('');rememberActiveThread(null);state.active=null;renderModels();state.composerMentions=[];state.turnWindow=null;clearConversationRuntime();state.changes.clear();resetReviewState();closeComposerAutocomplete();$('#threadTitle').textContent=t('New task');$('#threadPath').textContent=state.projectless?'':$('#projectPath').textContent;openNewDraft();setPlanMode(false);syncProjectControl();renderContextTray();renderContextUsage();resizePrompt();if(!$('#summaryPanel').hidden)syncSummaryPanel();showEmpty();if(wasReading)revealScene($('#conversation'),'back');renderThreads();renderSideFiles();$('#prompt').focus()
 }
 function useSelectedFolder(){if(!folderBrowse.selected)return;setWorkspace(folderBrowse.selected);$('#folderDialog').close();startNewTask()}
 function useProjectless(){setProjectless();$('#folderDialog').close();startNewTask()}
@@ -912,6 +968,15 @@ function conversationNotice(message, kind) {
   node.append(label);
   return node;
 }
+// The root WKWebView must reload to isolate environments. Give the tap a
+// visible response in the outgoing document as well as during reconnection.
+function showDestination({title}){
+  setMobileSidebarOpen(false);
+  $('#threadTitle').textContent=title||'';
+  $('#threadPath').textContent='';
+  $('#threadReadHint').hidden=false;
+  $('#conversation').replaceChildren(conversationNotice('Loading conversation…','pending'));
+}
 function finishConversationRead() {
   const root=$('#conversation');
   endPending(root);
@@ -922,6 +987,7 @@ function prepareThread(summary) {
   beginComposerDraft();
   setActiveTurnId('');
   state.active=summary;
+  renderModels();
   setPlanMode(planOverrides.get(summary.id)===true);
   queue.clear();
   drafts.open('thread:' + summary.id);
@@ -949,7 +1015,11 @@ function paintReadHistory(thread,root){
     for(const node of sorted){if(node===cursor)cursor=cursor.nextElementSibling;else root.insertBefore(node,cursor)}
   }
   if(!root.children.length)root.append(conversationNotice('No conversation history loaded. Send a message to continue.','empty'));
-  if(!alreadyLive)syncTurnRuntime(thread.turns?.at(-1));
+  if(!alreadyLive){
+    const latest=thread.turns?.at(-1);
+    syncTurnRuntime(latest);
+    if(latest)activeThreadSyncSignature=JSON.stringify(latest);
+  }
 }
 
 async function historyPage(threadId, cursor = null) {
@@ -1130,6 +1200,9 @@ async function openThread(id,fallbackSummary=null,source='user'){
   const navigationRequest=threadNavigationRequestGate.next();
   const listedSummary=state.threads.find(x=>x.id===id),summary=listedSummary||fallbackSummary;
   const deferred=Boolean(fallbackSummary&&!listedSummary),provisional=Boolean(!restoring&&!deferred&&summary);
+  // Start the two history requests before project metadata, permissions and
+  // draft/queue work can compete for the same connection.
+  const opening=readOpeningPage(id);
   const root=$('#conversation');
   if(!deferred){
     resetActiveThreadSync();
@@ -1139,14 +1212,14 @@ async function openThread(id,fallbackSummary=null,source='user'){
   }
   const generation=activeThreadSyncGeneration;
   const isCurrent=()=>generation===activeThreadSyncGeneration&&threadNavigationRequestGate.isCurrent(navigationRequest);
+  $('#threadReadHint').hidden=false;
+  if(source==='recent')root.replaceChildren(conversationNotice('Loading conversation…','pending'));
   beginPending(root,()=>{
-    // This timer may add a hint, never erase live messages, optimistic input or approvals.
-    if(!provisional||root.childElementCount){$('#threadReadHint').hidden=false;return}
-    root.append(conversationNotice('Loading conversation…','pending'));
+    if(provisional&&!root.childElementCount)root.append(conversationNotice('Loading conversation…','pending'));
   });
   try{
     const previousUsage=state.tokenUsage.get(id);
-    const result=await readOpeningPage(id);
+    const result=await opening;
     if(!isCurrent())return false;
     const latest=state.threads.find(item=>item.id===id);
     const thread=withSidebarProject({...(latest??summary),...result.thread});
@@ -1163,9 +1236,10 @@ async function openThread(id,fallbackSummary=null,source='user'){
       renderContextUsage();
     }
     rememberActiveThread(thread.id);
-    renderHeader();
+    renderHeader(provisional && summary.cwd===thread.cwd && summary.projectless===thread.projectless);
     if(!state.threads.some(item=>item.id===id))renderThreads();
     if(!provisional)syncSidebarSelection(true);
+    root.querySelector(':scope > [data-notice=pending]')?.remove();
     paintReadHistory(thread,root);
     renderPendingRequests();
     addHistoryControl(id,result.nextCursor);
@@ -1199,7 +1273,7 @@ async function openThread(id,fallbackSummary=null,source='user'){
   }
 }
 
-function renderHeader(){const t=state.active;if(!t)return;$('#threadTitle').textContent=titleOf(t);if(t.projectless){state.projectless=true;state.workspaceContext=null;$('#projectName').textContent='Tasks';$('#projectPath').textContent='~';$('#threadPath').textContent='';renderSideFiles()}else{$('#threadPath').textContent=shortPath(t.cwd);setWorkspace(t.cwd||state.config.home)}syncProjectControl();refreshComposerPlaceholder();$('#threadSource').textContent=t.source||'local'}
+function renderHeader(workspaceReady=false){const t=state.active;if(!t)return;$('#threadTitle').textContent=titleOf(t);if(t.projectless){state.projectless=true;state.workspaceContext=null;$('#projectName').textContent='Tasks';$('#projectPath').textContent='~';$('#threadPath').textContent='';renderSideFiles()}else{$('#threadPath').textContent=shortPath(t.cwd);if(!workspaceReady)setWorkspace(t.cwd||state.config.home)}syncProjectControl();refreshComposerPlaceholder();$('#threadSource').textContent=t.source||'local'}
 function showEmpty(){const root=$('#conversation');if(root.querySelector('[data-notice=pending]')&&root.getAttribute('aria-busy')==='true')return;const project=state.projectless?null:(state.workspaceContext?.project||$('#projectName').textContent?.trim());root.innerHTML=`<div class="empty-state" id="emptyState">${codexInterfaceMark('empty-codex-mark')}<h1>${project?`What can I help with in ${escapeHtml(project)}?`:'What can I help?'}</h1></div>`}
 function ensureTurnTimeline(turnId,root=$('#conversation')){
   let turn=state.turns.get(turnId);
@@ -1291,8 +1365,8 @@ function orderChildren(parent,nodes,paired=false){
     else if(cursor)cursor.before(...(paired?[node,node.nextElementSibling]:[node]));
   }
 }
-function reconcileTurnStream(turnId,stream,events){
-  const blocks=new Set(),groups=new Map(),changed=new Set();
+function reconcileTurnStream(turnId,stream,events,changed){
+  const blocks=new Set(),groups=new Map();
   let previous,group;
   for(const el of events){
     if(el.parentElement===stream){
@@ -1320,17 +1394,26 @@ function reconcileTurnStream(turnId,stream,events){
     if([...rows].some((row,i)=>box.children[2*i]!==row))changed.add(activity);
     orderChildren(box,rows,true);
   }
-  for(const activity of changed)updateActivitySummary(activity);
   orderChildren(stream,blocks);
   if(stream.lastElementChild?.matches('[data-agent-activity-group]'))state.activities.set(turnId,stream.lastElementChild);
 }
 function renderTurn(turn,root=$('#conversation'),preserveItems=null){
   const stream=state.turns.get(turn.id)?.querySelector('.turn-event-stream');
   const events=stream?new Set():null;
-  for(const [index,item] of (turn.items||[]).entries()){
+  // A snapshot can contain hundreds of commands. Compute summaries and
+  // review diffs only once after the final ordering is known.
+  const batch={groups:new Set(), files:false};
+  root.querySelector('#emptyState')?.remove();
+  root.querySelector(':scope > [data-notice]')?.remove();
+  // Codex can continue a turn after emitting final_answer. Only a trailing
+  // answer belongs outside the collapsible, chronological event stream.
+  const items=turn.items||[];
+  const last=items.findLastIndex(item=>item.type!=='reasoning'||activityOutput(item));
+  for(const [index,raw] of items.entries()){
+    const item=index<last && raw.type==='agentMessage' ? {...raw,phase:'commentary'} : raw;
     if(preserveItems?.has(item.id))continue;
     const steering=index>0||String(item.legacyId??item.id).startsWith('host-user-');
-    const el=upsertItem(item,turn.id,root,false,steering);
+    const el=upsertItem(item,turn.id,root,false,steering,batch);
     // Only the opening prompt can use the start of a legacy turn.
     if (!steering && item.type === 'userMessage' && !el.querySelector('time')) {
       setMessageTime(el, turn.startedAtMs ?? (Number.isFinite(turn.startedAt) ? turn.startedAt * 1000 : null));
@@ -1338,7 +1421,9 @@ function renderTurn(turn,root=$('#conversation'),preserveItems=null){
     if(el)events?.add(el);
   }
   syncAsyncQuestions(turn.id, turn.status==='inProgress');
-  if(stream&&!preserveItems)reconcileTurnStream(turn.id,stream,events);
+  if(stream&&!preserveItems)reconcileTurnStream(turn.id,stream,events,batch.groups);
+  for(const group of batch.groups)if(group.parentElement)updateActivitySummary(group);
+  if(batch.files)syncTurnReviewFromItems(turn.id)
   syncTurnProgress(turn.id,turn);
 }
 const renderedInputs = new WeakMap();
@@ -1513,7 +1598,7 @@ function paintAssistant(body, text, turnId, cwd, extra=''){
   paintMessage(body,html+extra,html.includes('data-mermaid') ? node=>renderDiagrams(node,t,scrollBottom) : null);
   if(html.includes('data-automation-id'))taskCards.observe(body,turnId);
 }
-function upsertItem(item,turnId,root=$('#conversation'),live=true,steering){
+function upsertItem(item,turnId,root=$('#conversation'),live=true,steering,batch){
   if(item.type==='reasoning'){
     const previous=state.activityItems.get(turnId)?.get(String(item.id));
     item={...item,
@@ -1528,8 +1613,22 @@ function upsertItem(item,turnId,root=$('#conversation'),live=true,steering){
       return;
     }
   }
-  root.querySelector('#emptyState')?.remove();
-  root.querySelector(':scope > [data-notice]')?.remove();
+  if(!batch){
+    root.querySelector('#emptyState')?.remove();
+    root.querySelector(':scope > [data-notice]')?.remove();
+  }
+  // Resolve aliases before deciding whether this is a later event. The same
+  // final message can arrive under different app-server and rollout IDs.
+  if(item.type==='agentMessage' && !state.items.has(item.id))claimEquivalentAgentMessage(item,turnId);
+  if(live && !state.items.has(item.id) && !state.activityItems.get(turnId)?.has(String(item.id))
+      && (item.type!=='reasoning'||activityOutput(item))){
+    const timeline=state.turns.get(turnId);
+    const answer=timeline?.querySelector('.turn-final-slot > .assistant-response');
+    if(answer){
+      answer.dataset.continued='';
+      placeAgentMessage(answer,{phase:'commentary'},timeline);
+    }
+  }
   if(item.type==='contextCompaction')return upsertCompaction(item,turnId,root,live);
   let el=state.items.get(item.id),row;
   if(item.type==='userMessage'&&item.legacyId){
@@ -1545,11 +1644,11 @@ function upsertItem(item,turnId,root=$('#conversation'),live=true,steering){
     el=claimOptimisticUser(item,root,turnId);
     if(el)el.dataset.userTurnId=turnId;
   }
-  if(!el&&item.type==='agentMessage')el=claimEquivalentAgentMessage(item,turnId);if(!el){
+  if(!el){
     if(item.type==='userMessage'){el=document.createElement('article');el.className='turn user-turn';if(String(item.id).startsWith('local-'))el.dataset.optimisticUser='true';el.innerHTML='<div class="user-message"></div>';placeUserMessage(el,turnId,root,steering)}
     else if(item.type==='agentMessage'){const timeline=ensureTurnTimeline(turnId,root);el=document.createElement('div');el.innerHTML='<div class="message-text"></div>';placeAgentMessage(el,item,timeline)}
     else if(item.type==='imageGeneration'){const timeline=ensureTurnTimeline(turnId,root);el=document.createElement('div');el.className='assistant-generated-image';timeline.querySelector('.turn-event-stream').append(el)}
-    else if(['commandExecution','fileChange','mcpToolCall','dynamicToolCall','collabAgentToolCall','subAgentActivity','webSearch','reasoning','plan','imageView'].includes(item.type)){const id=activityItemId(item);el=ensureActivity(turnId,root,id,item.type==='imageView'||item.type==='reasoning');row=addActivity(item,el,id)}
+    else if(['commandExecution','fileChange','mcpToolCall','dynamicToolCall','collabAgentToolCall','subAgentActivity','webSearch','reasoning','plan','imageView'].includes(item.type)){const id=activityItemId(item);el=ensureActivity(turnId,root,id,item.type==='imageView'||item.type==='reasoning');row=addActivity(item,el,id,batch)}
     else return;
     if(item.type==='userMessage'||item.type==='agentMessage'||item.type==='imageGeneration')state.items.set(item.id,el);
   }
@@ -1599,9 +1698,9 @@ function upsertItem(item,turnId,root=$('#conversation'),live=true,steering){
       body.append(card);
     }
     syncAsyncQuestions(turnId);
-  }else if(item.type==='agentMessage'){const timeline=ensureTurnTimeline(turnId,root),body=el.querySelector('.message-text'),text=agentMessageText(item,body.dataset.raw??''),cwd=imageCwd(item);placeAgentMessage(el,item,timeline);body.dataset.raw=text;paintAssistant(body,text,turnId,cwd,renderItemImages(item,{cwd,className:'message-image-grid structured-message-images',excludeText:text}));syncTurnProgress(turnId)}
+  }else if(item.type==='agentMessage'){const timeline=ensureTurnTimeline(turnId,root),body=el.querySelector('.message-text'),text=agentMessageText(item,body.dataset.raw??''),cwd=imageCwd(item);placeAgentMessage(el,live && el.hasAttribute('data-continued') ? {phase:'commentary'} : item,timeline);body.dataset.raw=text;paintAssistant(body,text,turnId,cwd,renderItemImages(item,{cwd,className:'message-image-grid structured-message-images',excludeText:text}));syncTurnProgress(turnId)}
   if(item.type==='imageGeneration'){const html=renderItemImages(item,{cwd:imageCwd(item),className:'generated-image-grid'});el.innerHTML=html||`<div class="generated-image-pending ${item.status==='inProgress'?'loading-shimmer':''}">${item.status==='failed'?'Image generation failed':'Generating image'}</div>`}
-  if(item.type==='fileChange'){for(const ch of item.changes||[]){const path=ch.path||ch.filePath||'Changed file';state.changes.set(path,ch)}syncTurnReviewFromItems(turnId);renderChanges()}
+  if(item.type==='fileChange'){for(const ch of item.changes||[]){const path=ch.path||ch.filePath||'Changed file';state.changes.set(path,ch)}if(batch)batch.files=true;else syncTurnReviewFromItems(turnId)}
   if(item.type==='collabAgentToolCall'||item.type==='subAgentActivity')updateSideTasks(item)
   if(live){
     if(row||questions)refreshWorkingIndicator(state.turns.get(turnId));
@@ -1611,7 +1710,15 @@ function upsertItem(item,turnId,root=$('#conversation'),live=true,steering){
 }
 function activityGroupExpansionKey(activity){const threadId=state.active?.id,turnId=activity.closest('[data-turn-id]')?.dataset.turnId,anchor=activity.dataset.activityGroupAnchor;return threadId&&turnId&&anchor?`codex-webui-activity-group:${threadId}:${turnId}:${anchor}`:null}
 function savedActivityGroupExpansion(activity){const key=activityGroupExpansionKey(activity),saved=key&&preferences.getItem(key);return saved==='open'?true:saved==='closed'?false:null}
-function setActivityGroupOpen(activity,open,persist=false){const button=activity.querySelector('.activity-summary'),items=activity.querySelector('.activity-items');button.setAttribute('aria-expanded',String(open));button.classList.toggle('open',open);items.classList.toggle('open',open);if(persist&&open)revealScene(items);if(persist&&!activity.classList.contains('single')){const key=activityGroupExpansionKey(activity);if(key)preferences.setItem(key,open?'open':'closed')}}
+function setActivityGroupOpen(activity,open,persist=false){
+  if(open) {
+    const items=state.activityItems.get(activity.closest('[data-turn-id]')?.dataset.turnId);
+    for(const row of activity.querySelectorAll('.deferred-activity')){
+      const item=items?.get(row.dataset.itemId);
+      if(item)paintActivityRow(row,item,summarizeActivity(item));
+    }
+  }
+  const button=activity.querySelector('.activity-summary'),items=activity.querySelector('.activity-items');button.setAttribute('aria-expanded',String(open));button.classList.toggle('open',open);items.classList.toggle('open',open);if(persist&&open)revealScene(items);if(persist&&!activity.classList.contains('single')){const key=activityGroupExpansionKey(activity);if(key)preferences.setItem(key,open?'open':'closed')}}
 function createActivityGroup(stream,itemId,standalone=false){
   const activity=document.createElement('div');
   activity.className='activity-group active';
@@ -1638,7 +1745,7 @@ function removeEmptyReasoning(group) {
 }
 function ensureActivity(turnId, root, itemId, standalone=false) {
   const turn = ensureTurnTimeline(turnId, root), stream = turn.querySelector('.turn-event-stream');
-  const existing = itemId && turn.querySelector(`[data-item-id="${CSS.escape(String(itemId))}"]`)?.closest('[data-agent-activity-group]');
+  const existing = itemId && state.activityItems.get(turnId)?.has(itemId) && turn.querySelector(`[data-item-id="${CSS.escape(String(itemId))}"]`)?.closest('[data-agent-activity-group]');
   if (existing) return existing;
   // Use the last visible block, never a cached group that may have been removed.
   const tail = stream.lastElementChild;
@@ -1757,7 +1864,35 @@ function updateActivitySummary(activity) {
   setActivityGroupOpen(activity, single || savedActivityGroupExpansion(activity) === true);
   syncTurnProgress(turnId);
 }
-function addActivity(item,activity,id=activityItemId(item)){const data=summarizeActivity(item),turn=activity.closest('[data-turn-id]'),turnId=turn.dataset.turnId,items=state.activityItems.get(turnId)||new Map,box=activity.querySelector('.activity-items');items.set(id,item);state.activityItems.set(turnId,items);let row=box.querySelector(`[data-item-id="${CSS.escape(id)}"]`);if(!row){row=document.createElement('div');row.className='activity-item entering';row.dataset.itemId=id;box.append(row);const out=document.createElement('div');out.className='activity-output';box.append(out)}const imageView=item.type==='imageView',reasoning=item.type==='reasoning',command=item.type==='commandExecution'&&data.category==='command',fileChange=item.type==='fileChange',wasActive=row.dataset.activityWasActive==='true',savedExpanded=savedActivityItemExpansion(row),existingExpanded=row.dataset.expansionInitialized?row.classList.contains('expanded'):imageView,expanded=reasoning?(data.active?true:wasActive?false:(savedExpanded??existingExpanded)):(savedExpanded??existingExpanded);row.dataset.expansionInitialized='true';row.dataset.activityWasActive=String(data.active);row.className=`activity-item ${command?'command-activity ':''}${reasoning?'reasoning-activity ':''}${imageView?'image-activity ':''}${fileChange?'file-change-activity ':''}${data.active?'active':'settled'} ${data.tone}`;if(command){state.motion.get(row)?.destroy();state.motion.delete(row);row.innerHTML=`<span class="activity-command-icon">${icons.terminal}</span><div class="activity-copy"><div class="activity-name ${data.active?'loading-shimmer':''}">${escapeHtml(commandRowSummary(item,data,expanded))}</div></div><span class="activity-command-chevron">${icons.chevron}</span>`}else if(reasoning){state.motion.get(row)?.destroy();state.motion.delete(row);row.innerHTML=`<div class="activity-copy"><div class="activity-name ${data.active?'loading-shimmer':''}">${escapeHtml(data.label)}</div></div><span class="activity-reasoning-chevron">${icons.chevron}</span>`}else{const detail=shortPath(data.detail||'');row.innerHTML=`${motionIcon(data.animation)}<div class="activity-copy"><div class="activity-name ${data.active?'loading-shimmer':''}"><span class="activity-label">${escapeHtml(data.label)}</span>${detail?` <span class="activity-detail">${escapeHtml(detail)}</span>`:''}</div></div><span class="activity-result">${fileChange?icons.chevron:''}</span>`}const out=row.nextElementSibling;renderActivityOutput(out,item,data);const reasoningOutput=reasoning&&!!activityOutput(item),expandable=imageView||command||fileChange||(reasoning&&!data.active&&reasoningOutput)||(!reasoning&&!isExplorationActivity(item,data)&&!!activityOutput(item));if(reasoning&&data.active&&reasoningOutput){row.removeAttribute('role');row.removeAttribute('aria-expanded');row.tabIndex=-1;row.classList.add('expanded')}else if(expandable){row.setAttribute('role','button');row.tabIndex=0;setActivityExpanded(row,expanded)}else{row.removeAttribute('role');row.removeAttribute('aria-expanded');row.tabIndex=-1;row.classList.remove('expanded')}row.onclick=expandable?()=>{const next=!row.classList.contains('expanded');setActivityExpanded(row,next,true);if(command)updateCommandRowSummary(row,item,data,next)}:null;row.onkeydown=expandable?event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();row.click()}}:null;if(!command&&!reasoning){if(data.active)mountMotion(row,data.animation);else stopMotion(row,data.tone)}updateActivitySummary(activity);return row}
+function addActivity(item,activity,id=activityItemId(item),batch){
+  const data=summarizeActivity(item), turnId=activity.closest('[data-turn-id]').dataset.turnId;
+  const items=state.activityItems.get(turnId)||new Map, box=activity.querySelector('.activity-items');
+  let row=items.has(id) && box.querySelector(`[data-item-id="${CSS.escape(id)}"]`);
+  items.set(id,item);
+  state.activityItems.set(turnId,items);
+  if(!row){
+    row=document.createElement('div');
+    row.className='activity-item';
+    row.dataset.itemId=id;
+    const out=document.createElement('div');
+    out.className='activity-output';
+    box.append(row,out);
+  }
+  // Preserve the row/output pair for grouping and ordering. A collapsed
+  // history group needs only its summary until it is opened.
+  if(batch && !row.dataset.expansionInitialized && !data.active &&
+      (item.type==='fileChange'||(item.type==='commandExecution' && data.category==='command')))
+    row.classList.add('deferred-activity');
+  else paintActivityRow(row,item,data);
+  if(batch)batch.groups.add(activity);
+  else updateActivitySummary(activity);
+  return row;
+}
+function paintActivityRow(row,item,data){
+  const imageView=item.type==='imageView',reasoning=item.type==='reasoning',command=item.type==='commandExecution'&&data.category==='command',fileChange=item.type==='fileChange',wasActive=row.dataset.activityWasActive==='true',savedExpanded=savedActivityItemExpansion(row),existingExpanded=row.dataset.expansionInitialized?row.classList.contains('expanded'):imageView,expanded=reasoning?(data.active?true:wasActive?false:(savedExpanded??existingExpanded)):(savedExpanded??existingExpanded);row.dataset.expansionInitialized='true';row.dataset.activityWasActive=String(data.active);row.className=`activity-item ${command?'command-activity ':''}${reasoning?'reasoning-activity ':''}${imageView?'image-activity ':''}${fileChange?'file-change-activity ':''}${data.active?'active':'settled'} ${data.tone}`;if(command){state.motion.get(row)?.destroy();state.motion.delete(row);row.innerHTML=`<span class="activity-command-icon">${icons.terminal}</span><div class="activity-copy"><div class="activity-name ${data.active?'loading-shimmer':''}">${escapeHtml(commandRowSummary(item,data,expanded))}</div></div><span class="activity-command-chevron">${icons.chevron}</span>`}else if(reasoning){state.motion.get(row)?.destroy();state.motion.delete(row);row.innerHTML=`<div class="activity-copy"><div class="activity-name ${data.active?'loading-shimmer':''}">${escapeHtml(data.label)}</div></div><span class="activity-reasoning-chevron">${icons.chevron}</span>`}else{const detail=shortPath(data.detail||'');row.innerHTML=`${motionIcon(data.animation)}<div class="activity-copy"><div class="activity-name ${data.active?'loading-shimmer':''}"><span class="activity-label">${escapeHtml(data.label)}</span>${detail?` <span class="activity-detail">${escapeHtml(detail)}</span>`:''}</div></div><span class="activity-result">${fileChange?icons.chevron:''}</span>`}const out=row.nextElementSibling;
+  renderActivityOutput(out,item,data);
+  const reasoningOutput=reasoning&&!!activityOutput(item),expandable=imageView||command||fileChange||(reasoning&&!data.active&&reasoningOutput)||(!reasoning&&!isExplorationActivity(item,data)&&!!activityOutput(item));if(reasoning&&data.active&&reasoningOutput){row.removeAttribute('role');row.removeAttribute('aria-expanded');row.tabIndex=-1;row.classList.add('expanded')}else if(expandable){row.setAttribute('role','button');row.tabIndex=0;setActivityExpanded(row,expanded)}else{row.removeAttribute('role');row.removeAttribute('aria-expanded');row.tabIndex=-1;row.classList.remove('expanded')}row.onclick=expandable?()=>{const next=!row.classList.contains('expanded');setActivityExpanded(row,next,true);if(command)updateCommandRowSummary(row,item,data,next)}:null;row.onkeydown=expandable?event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();row.click()}}:null;if(!command&&!reasoning){if(data.active)mountMotion(row,data.animation);else stopMotion(row,data.tone)}
+}
 function diffForTurn(turnId){return state.turnDiffs.get(turnId)||null}
 function recordTurnReview(turnId,raw,source='fileChange'){if(!turnId||!raw)return null;const existing=state.turnDiffs.get(turnId);if(source!=='native'&&existing?.source==='native')return existing;const review=parseUnifiedDiff(raw);if(!review.hasChanges)return null;review.turnId=turnId;review.raw=raw;review.source=source;state.turnDiffs.set(turnId,review);state.activeReview=review;$('#reviewTab').hidden=false;renderChanges();return review}
 function syncTurnReviewFromItems(turnId){const items=state.activityItems.get(turnId),changes=items?[...items.values()].flatMap(item=>item?.type==='fileChange'&&Array.isArray(item.changes)?item.changes:[]):[],raw=unifiedDiffFromFileChanges(changes);if(raw)recordTurnReview(turnId,raw)}
@@ -1765,7 +1900,7 @@ function saveReviewPreferences(){preferences.setItem('codex-webui-review-prefere
 function reviewLineHtml(line){if(!line)return '<div class="review-line empty"><span class="review-sign"></span><code></code></div>';return `<div class="review-line ${line.type}"><span class="review-sign">${line.type==='add'?'+':line.type==='delete'?'−':' '}</span><code>${escapeHtml(line.text)}</code></div>`}
 function reviewHunkHtml(hunk){if(reviewPreferences.mode==='split'){return `<div class="review-split-lines">${splitDiffHunk(hunk).map(row=>`<div class="review-split-row"><div class="review-side old">${reviewLineHtml(row.left)}</div><div class="review-side new">${reviewLineHtml(row.right)}</div></div>`).join('')}</div>`}return `<div class="review-lines">${hunk.lines.map(reviewLineHtml).join('')}</div>`}
 function syncReviewControls(review){const has=!!review?.hasChanges;$('#reviewMode').disabled=!has;$('#reviewWrap').disabled=!has;$('#reviewExpand').disabled=!has;$('#reviewPatch').disabled=!has||!state.active?.id||!review?.turnId;$('#reviewMode').title=reviewPreferences.mode==='unified'?'Switch to split diff':'Switch to unified diff';$('#reviewWrap').title=reviewPreferences.wrap?'Disable word wrap':'Enable word wrap';$('#reviewExpand').title=reviewPreferences.expanded?'Collapse all diffs':'Expand all diffs';$('#reviewPatch').title=reviewPatchState==='undo'?'Undo changes':'Reapply changes';$('#reviewPatch').innerHTML=codexIcon(reviewPatchState==='undo'?'undo':'redo')}
-function renderChanges(){const list=$('#changeList'),review=state.activeReview||[...state.turnDiffs.values()].at(-1)||null,reviewVisible=document.body.classList.contains('side-panel-open')&&!$('#reviewPanelContent').hidden;document.body.classList.toggle('review-split-open',reviewVisible&&reviewPreferences.mode==='split'&&!!review?.hasChanges&&innerWidth>1200);list.dataset.mode=reviewPreferences.mode;list.classList.toggle('wrap',reviewPreferences.wrap);if(review?.hasChanges){$('#changeCount').textContent=review.fileCount;$('#changeSummary').textContent=`${review.fileCount} changed file${review.fileCount===1?'':'s'}`;$('#reviewStats').innerHTML=`<span class="plus">+${review.linesAdded}</span><span class="minus">−${review.linesDeleted}</span>`;list.innerHTML='';for(const file of review.files){const section=document.createElement('section');section.className='review-file';section.dataset.path=file.path;section.innerHTML=`<button class="review-file-head" aria-expanded="${reviewPreferences.expanded}">${codexIcon('chevronDown','review-chevron')}<span class="review-file-name">${escapeHtml(shortPath(file.path))}</span><span class="review-file-stats"><span class="plus">+${file.linesAdded}</span><span class="minus">−${file.linesDeleted}</span></span></button><div class="review-hunks"${reviewPreferences.expanded?'':' hidden'}></div>`;const body=section.querySelector('.review-hunks');for(const hunk of file.hunks){const h=document.createElement('div');h.className='review-hunk';h.innerHTML=`<div class="review-hunk-head">${escapeHtml(hunk.header)}</div>${reviewHunkHtml(hunk)}`;body.append(h)}section.querySelector('.review-file-head').onclick=e=>{const open=e.currentTarget.getAttribute('aria-expanded')==='true';e.currentTarget.setAttribute('aria-expanded',String(!open));body.hidden=open};list.append(section)}syncReviewControls(review);return}$('#reviewStats').textContent='';$('#changeCount').textContent=state.changes.size;$('#changeSummary').textContent=state.changes.size?`${state.changes.size} changed file${state.changes.size===1?'':'s'}`:'No changes yet';list.innerHTML='';for(const [path,ch] of state.changes){const el=document.createElement('div');el.className='change-item';el.innerHTML=`<div class="change-path">${icons.file}<span>${escapeHtml(shortPath(path))}</span></div><div class="change-stats"><span class="plus">+${ch.additions||0}</span> <span class="minus">−${ch.deletions||0}</span></div>`;list.append(el)}if(!state.changes.size)list.innerHTML='<div class="panel-empty">Changes made by Codex will appear here.</div>';syncReviewControls(null)}
+function renderChanges(){const list=$('#changeList'),review=state.activeReview||[...state.turnDiffs.values()].at(-1)||null,reviewVisible=document.body.classList.contains('side-panel-open')&&!$('#reviewPanelContent').hidden;document.body.classList.toggle('review-split-open',reviewVisible&&reviewPreferences.mode==='split'&&!!review?.hasChanges&&innerWidth>1200);list.dataset.mode=reviewPreferences.mode;list.classList.toggle('wrap',reviewPreferences.wrap);if(review?.hasChanges){$('#changeCount').textContent=review.fileCount;$('#changeSummary').textContent=`${review.fileCount} changed file${review.fileCount===1?'':'s'}`;$('#reviewStats').innerHTML=`<span class="plus">+${review.linesAdded}</span><span class="minus">−${review.linesDeleted}</span>`;list.innerHTML='';for(const file of review.files){const section=document.createElement('section');section.className='review-file';section.dataset.path=file.path;section.innerHTML=`<button class="review-file-head" aria-expanded="${reviewPreferences.expanded}">${codexIcon('chevronDown','review-chevron')}<span class="review-file-name">${escapeHtml(shortPath(file.path))}</span><span class="review-file-stats"><span class="plus">+${file.linesAdded}</span><span class="minus">−${file.linesDeleted}</span></span></button><div class="review-hunks"${reviewPreferences.expanded?'':' hidden'}></div>`;const body=section.querySelector('.review-hunks');if(reviewVisible)for(const hunk of file.hunks){const h=document.createElement('div');h.className='review-hunk';h.innerHTML=`<div class="review-hunk-head">${escapeHtml(hunk.header)}</div>${reviewHunkHtml(hunk)}`;body.append(h)}section.querySelector('.review-file-head').onclick=e=>{const open=e.currentTarget.getAttribute('aria-expanded')==='true';e.currentTarget.setAttribute('aria-expanded',String(!open));body.hidden=open};list.append(section)}syncReviewControls(review);return}$('#reviewStats').textContent='';$('#changeCount').textContent=state.changes.size;$('#changeSummary').textContent=state.changes.size?`${state.changes.size} changed file${state.changes.size===1?'':'s'}`:'No changes yet';list.innerHTML='';for(const [path,ch] of state.changes){const el=document.createElement('div');el.className='change-item';el.innerHTML=`<div class="change-path">${icons.file}<span>${escapeHtml(shortPath(path))}</span></div><div class="change-stats"><span class="plus">+${ch.additions||0}</span> <span class="minus">−${ch.deletions||0}</span></div>`;list.append(el)}if(!state.changes.size)list.innerHTML='<div class="panel-empty">Changes made by Codex will appear here.</div>';syncReviewControls(null)}
 async function applyActiveReviewPatch(){const review=state.activeReview;if(!review?.turnId||!state.active?.id)return;const action=reviewPatchState,button=$('#reviewPatch');button.disabled=true;button.innerHTML=codexIcon('loaderCircle','review-loading');try{const response=await apiFetch('/api/review/patch',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({threadId:state.active.id,turnId:review.turnId,action})}),result=await response.json();if(!response.ok)throw new Error(result.error||'Review patch failed');reviewPatchState=action==='undo'?'reapply':'undo';toast(action==='undo'?'Changes reverted':'Changes reapplied')}catch(error){toast(error.message)}finally{syncReviewControls(review)}}
 function applyTerminalInteraction(p){const itemId=String(p.itemId),current=state.activityItems.get(p.turnId)?.get(itemId);if(current?.type!=='commandExecution')return;let buffer=current.terminalInputBuffer||'',commands=[];for(const char of String(p.stdin||'')){if(char==='\r'||char==='\n'){const command=buffer.trim();if(command)commands.push(command);buffer='';continue}if(char==='\u0003'){buffer='';continue}if(char==='\b'||char==='\u007f'){buffer=buffer.slice(0,-1);continue}buffer+=char}const actions=[...(current.commandActions||[]),...commands.map(command=>({type:'unknown',command}))];upsertItem({...current,status:'inProgress',terminalInputBuffer:buffer,commandActions:actions},p.turnId)}
 
@@ -1840,7 +1975,17 @@ function onNotification(method,p){
   else if(method==='item/fileChange/outputDelta'){const itemId=String(p.itemId),current=state.activityItems.get(p.turnId)?.get(itemId),item=current?.type==='fileChange'?{...current,status:'inProgress'}:{id:itemId,type:'fileChange',status:'inProgress',changes:[]};item.aggregatedOutput=(item.aggregatedOutput||'')+(p.delta||'');upsertItem(item,p.turnId)}
   else if(method==='item/fileChange/patchUpdated'){const itemId=String(p.itemId),current=state.activityItems.get(p.turnId)?.get(itemId),item=current?.type==='fileChange'?{...current,status:'inProgress',changes:p.changes||[]}:{id:itemId,type:'fileChange',status:'inProgress',changes:p.changes||[]};upsertItem(item,p.turnId)}
   else if(method==='turn/diff/updated'){if(p.threadId&&state.active?.id&&p.threadId!==state.active.id)return;recordTurnReview(p.turnId,p.diff||'','native')}
-  else if(method==='turn/completed'){if((!p.threadId||p.threadId===state.active?.id)&&(!p.turn?.id||activeTurnId()===p.turn.id))setActiveTurnId('');if(p.turn?.items)for(const i of p.turn.items)upsertItem(i,p.turn.id);if(p.turn?.id)syncTurnProgress(p.turn.id,{...p.turn,status:p.turn.status??'completed'});maybeNotifyTaskCompleted(p);scheduleActiveThreadSync(0);refreshThreadsSoon()}
+  else if(method==='turn/completed'){
+    if((!p.threadId||p.threadId===state.active?.id)&&(!p.turn?.id||activeTurnId()===p.turn.id))setActiveTurnId('');
+    if(p.turn?.id){
+      const completed={...p.turn,status:p.turn.status??'completed'};
+      if(completed.items?.length)renderTurn(completed);
+      else syncTurnProgress(p.turn.id,completed);
+    }
+    maybeNotifyTaskCompleted(p);
+    scheduleActiveThreadSync(0);
+    refreshThreadsSoon();
+  }
   else if(method==='thread/tokenUsage/updated'){const threadId=p.threadId||state.active?.id;if(threadId&&p.tokenUsage)state.tokenUsage.set(threadId,p.tokenUsage);if(threadId===state.active?.id)renderContextUsage()}
   else if(method==='thread/status/changed'){
     if(p.threadId===state.active?.id){
@@ -2141,7 +2286,9 @@ async function runComposerCommand(item) {
         break;
       }
       case 'fork': {
+        const inherited=modelChoice();
         const result=await rpc('host/thread/fork',{threadId});
+        modelPrefs.save(result.thread.id,inherited,true);
         addStartedThread(result.thread);
         renderThreads();
         if(current())await openThread(result.thread.id);
@@ -2318,6 +2465,7 @@ const historyActions = messageActions({
     return openThread(id, null, 'revert');
   },
   async forked(thread) {
+    modelPrefs.save(thread.id,modelChoice(),true);
     addStartedThread(thread);
     renderThreads();
     await openThread(thread.id);
@@ -2436,13 +2584,15 @@ function turnParams(parts, clientUserMessageId, model, effort, serviceTier) {
       ...(planOverrides.has(state.active.id) ? {collaborationMode:collaborationSettings(state.planMode,model,effort)} : {})};
 }
 let startingDraft;
-async function startComposerThread(model, serviceTier, draft, originChanged) {
+async function startComposerThread(model, effort, serviceTier, draft, originChanged) {
   const ticket = startingDraft = composerDraftId;
   try {
     const startingProjectless = state.projectless, cwd = $('#projectPath').textContent.replace(/^~/, state.config.home);
     const res = await rpc('thread/start', {cwd, model, serviceTier, ...permissionThreadPolicy(), sessionStartSource:'startup'});
     if (originChanged()) return false;
     state.active = addStartedThread({...res.thread, projectless:startingProjectless});
+    modelPrefs.save(state.active.id,{model,effort,fast:serviceTier==='priority'},true);
+    renderModels();
     if(state.planMode)planOverrides.set(state.active.id,true);
     draft.created(state.active.id);
     rememberActiveThread(state.active.id);
@@ -2470,7 +2620,7 @@ const voice = installVoice({
     const model = state.selectedModel, effort = $('#effortSelect').value, serviceTier = state.fast ? 'priority' : null;
     if (!id) {
       resetActiveThreadSync();
-      if (!await startComposerThread(model, serviceTier, drafts.submitting(), changed)) return;
+      if (!await startComposerThread(model, effort, serviceTier, drafts.submitting(), changed)) return;
     } else if (!await resumeActiveThread()) return;
     if (changed()) return;
     return {threadId:state.active.id, settings:{model, effort, serviceTier, ...permissionTurnPolicy(state.active.cwd),
@@ -2519,7 +2669,7 @@ async function submitPrompt(event, {steer = false} = {}) {
   let optimisticId;
   try {
     if (!state.active) {
-      if (!await startComposerThread(model, serviceTier, draft, originChanged)) return;
+      if (!await startComposerThread(model, effort, serviceTier, draft, originChanged)) return;
     } else if (state.active.canAcceptDirectInput !== true) {
       await resumeActiveThread();
       if (originChanged()) return;
@@ -2537,7 +2687,7 @@ async function submitPrompt(event, {steer = false} = {}) {
         return;
       }
       // The app server also drains the queue if the turn finishes during this request.
-      const params = {threadId:originThreadId, clientUserMessageId, input:parts, serviceTier};
+      const params = {threadId:originThreadId, clientUserMessageId, input:parts, serviceTier, model, effort};
       try { await rpc('thread/queue/add', params); }
       catch (error) {
         if (originChanged() || bridgeErrorCode(error) !== THREAD_NOT_FOUND) throw error;
@@ -2545,6 +2695,7 @@ async function submitPrompt(event, {steer = false} = {}) {
         if (originChanged()) return;
         await rpc('thread/queue/add', params);
       }
+      modelPrefs.save(originThreadId,{model,effort,fast:serviceTier==='priority'},true);
       draft.accepted();
       if (!originChanged()) {
         queue.refresh();
@@ -2555,6 +2706,7 @@ async function submitPrompt(event, {steer = false} = {}) {
     optimisticId = 'local-' + clientUserMessageId;
     upsertItem({id:optimisticId, type:'userMessage', content:parts, startedAtMs:Date.now()}, 'optimistic');
     const sent = await rpc('turn/start', turnParams(parts, clientUserMessageId, model, effort, serviceTier));
+    if(originThreadId)modelPrefs.save(originThreadId,{model,effort,fast:serviceTier==='priority'},true);
     draft.accepted();
     if (sent?.queuedSubmission && !originChanged()) {
       state.items.get(optimisticId)?.remove();
@@ -3024,6 +3176,7 @@ i18n.subscribe(schedules.refresh);
 // replacing DOM nodes, which would also lose selection and history anchors.
 let foregroundFrame;
 function resumeConversation() {
+  if(!document.hidden)modelPrefs.resume();
   refreshMessageTimes();
   if (document.hidden || !state.active || foregroundFrame) return;
   if (state.connected) scheduleActiveThreadSync(0);
@@ -3072,7 +3225,11 @@ $('#toggleSidePanel').onclick=()=>setSidePanelOpen($('#sidePanel').hidden);$('#t
 document.addEventListener('click',e=>{const path=e.composedPath();if(!path.includes($('#modelPicker')))closeModelMenu();if(!path.includes($('#permissionPicker')))closePermissionMenu();if(!path.includes($('#accountMenu'))&&!path.includes($('#accountButton')))toggleAccountMenu(false);if(!path.includes($('#sidebarSearchPanel'))&&!path.includes($('#sidebarSearchButton')))setSidebarSearchOpen(false);if(!path.includes($('#sidebarHelpMenu'))&&!path.includes($('#sidebarHelpButton')))setSidebarHelpOpen(false)});document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='visible')return;scheduleThreadListRefresh(0);scheduleActiveThreadSync(0)});addEventListener('keydown',e=>{if($('#deleteThreadDialog').open||$('#filePreview').open||e.target instanceof Element&&e.target.closest('.terminal-host'))return;if(e.key==='Escape'){if($('#imageViewer').open){e.preventDefault();closeImageViewer();return}if($('#folderDialog').open||$('#fullAccessDialog').open)return;if(e.defaultPrevented)return;if(!$('#sidebarSearchPanel').hidden){e.preventDefault();setSidebarSearchOpen(false);return}if(!$('#sidebarHelpMenu').hidden){e.preventDefault();setSidebarHelpOpen(false);return}if($('#settingsDialog').open){e.preventDefault();closeSettings();return}if(document.body.classList.contains('mobile-sidebar-open')){e.preventDefault();setMobileSidebarOpen(false);return}closeModelMenu();closePermissionMenu();toggleAccountMenu(false);if(document.body.classList.contains('side-panel-open'))setSidePanelOpen(false);else if(document.body.classList.contains('summary-panel-open'))setSummaryPanelOpen(false)}if((e.metaKey||e.ctrlKey)&&e.key==='k'){e.preventDefault();startNewTask()}if((e.metaKey||e.ctrlKey)&&e.key==='j'){e.preventDefault();$('#toggleBottomPanel').click()}});addEventListener('resize',()=>{syncOverlayPanelMode();for(const terminalState of Object.values(terminalStates))requestAnimationFrame(()=>fitTerminal(terminalState))});
 globalThis.__codexWebuiDebug={notify:onNotification,request:onServerRequest,state,browserState,navigateBrowser,renderChanges,renderAccount,renderHeader,refreshComposerPlaceholder,setProjectless,openImageViewer,openThread,loadInitial,startNewTask,openSettings,closeSettings,settingsRoutePage,selectedPermission,permissionThreadPolicy,permissionTurnPolicy,setPermissionMode,setPermissionProfiles,setPermissionVisibility,renderPermissionMenu,filterAppModels,renderModels,syncTurnSnapshot,recordTurnReview,scrollOpenedThreadToBottom};
 function boot(){
-  installRuntimeMenu($('#productModeButton'),$('#runtimeMenu'));
+  installRuntimeMenu($('#productModeButton'),$('#runtimeMenu'),opening=>{
+    showDestination(opening);
+    $('.composer-dock').inert=true;
+    return Promise.all([drafts.flush(),modelPrefs.flush()]);
+  });
   installAdaptiveLayout();
   syncOverlayPanelMode();
   setStatus('connecting','Connecting to Codex');
@@ -3080,7 +3237,7 @@ function boot(){
   const config=JSON.parse(decodeURIComponent(document.querySelector('meta[name="webui-config"]').content));
   state.config=config;
   recentChats=installRecentChats({state,t,titleOf,formatAge,openThread,
-    flushDrafts:()=>drafts.flush(),showProject:()=>{renderThreads();syncSidebarSelection(true)}});
+    showProject:()=>{renderThreads();syncSidebarSelection(true)}});
   if(config.remoteError)toast(config.remoteError,10000);
   if(!preferences.getItem('codex-webui-permission-mode') && config.defaults?.permissionMode==='full-access' && state.permissionVisibility.fullAccess){
     state.permissionMode='full-access';
@@ -3094,6 +3251,7 @@ function boot(){
   refreshComposerPlaceholder();
   const initialSettingsPage=settingsRoutePage();
   if(initialSettingsPage)showSettings(initialSettingsPage,{updateRoute:false});
+  if(history.state?.target===runtime && history.state.recentThread)showDestination(history.state);
   connect(bridge);
 }
 if(runtime)restoreRuntime().then(reloading=>{if(!reloading)boot()});

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {gzipSync} from 'node:zlib';
 import {chromium,webkit} from 'playwright';
 import {launchOptions} from './browser-runtime.mjs';
 
@@ -50,12 +51,19 @@ try {
   await page.routeWebSocket(/\/ws(\?|$)/,socket=>{
     const env=new URL(socket.url()).searchParams.get('runtime')||'wsl';
     socket.onMessage(raw=>{
-      const {id,method,params}=JSON.parse(raw);
+      const {id,method,params,acceptEncoding}=JSON.parse(raw);
       let result={data:[]};
       if (method==='thread/list') result={data:chats(env).slice(0,50)};
       if (method==='thread/read') {
         reads.push([env,params.threadId]);
         result={thread:chats(env).find(t=>t.id===params.threadId)};
+      }
+      if (env==='windows' && method==='thread/turns/list' && params.threadId==='t3' && params.limit===5) {
+        assert.equal(acceptEncoding,'gzip');
+        const answer={id:'reply',type:'agentMessage',text:'History received',phase:'final_answer'};
+        const turn={id:'turn',status:'completed',items:[answer]};
+        socket.send(gzipSync(JSON.stringify({type:'rpc/result',id,result:{data:[turn]}})));
+        return;
       }
       socket.send(JSON.stringify({type:'rpc/result',id,result}));
     });
@@ -89,7 +97,15 @@ try {
   await page.waitForFunction(()=>window.__codexWebuiDebug.state.active?.id==='t3');
   await page.fill('#prompt','WSL draft');
   await open();
+  // Capture the outgoing document in the same click, before any network
+  // response or the reload needed for a new runtime.
+  await row('windows','t3').evaluate(node=>node.addEventListener('click',()=>{
+    const notice=document.querySelector('#conversation [data-notice=pending]');
+    if(notice?.getClientRects().length)sessionStorage.opening=document.querySelector('#threadTitle').textContent;
+  },{once:true}));
   await row('windows','t3').tap();
+  await page.getByText('History received',{exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>sessionStorage.opening),'windows chat 3');
   await page.waitForFunction(()=>window.__codexWebuiDebug?.state.config.runtime==='windows' && window.__codexWebuiDebug.state.active?.id==='t3');
   await open();
   assert.equal(await page.getAttribute('#recentTab','aria-selected'),'true');

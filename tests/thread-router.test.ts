@@ -100,7 +100,7 @@ test("a newly busy daemon queues input and associates only its eventual turn", a
   router.close();
 });
 
-test("queued speed updates the local or newly busy remote owner before enqueueing", async () => {
+test("queued model, effort and speed update the local or newly busy remote owner before enqueueing", async () => {
   const {router,state}=fixture();
   const sent: any[]=[];
   try {
@@ -119,9 +119,9 @@ test("queued speed updates the local or newly busy remote owner before enqueuein
       sent.push([method,params]);
       return {};
     };
-    await router.request("turn/start",{...input,serviceTier:"priority"});
+    await router.request("turn/start",{...input,serviceTier:"priority",model:"demo",effort:"high"});
     expect(sent).toEqual([
-      ["thread/settings/update",{threadId:"t",serviceTier:"priority"}],
+      ["thread/settings/update",{threadId:"t",serviceTier:"priority",model:"demo",effort:"high"}],
       ["thread/queue/add",input],
     ]);
     state.handler=method=>{throw new Error(method)};

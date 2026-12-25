@@ -5,13 +5,17 @@ import type { DaemonClient } from "./daemon-client";
 
 type Rpc = (method: string, params: any) => Promise<any>;
 
-// The native queue has no per-item tier. Set the owner's future-turn
-// preference before enqueueing, without changing the running turn.
+// The native queue has no per-item model settings. Set the owner's future
+// turn defaults before enqueueing, without changing the running turn.
 async function enqueue(request: Rpc, params: any) {
-  const { serviceTier, ...submission } = params;
-  if (serviceTier !== undefined) {
-    if (serviceTier !== null && serviceTier !== "priority") throw new Error("Invalid queue speed");
-    await request("thread/settings/update", { threadId: params.threadId, serviceTier });
+  const { serviceTier, model, effort, ...submission } = params;
+  if (serviceTier !== undefined || model !== undefined || effort !== undefined) {
+    if (serviceTier != null && serviceTier !== "priority") throw new Error("Invalid queue speed");
+    const settings: any = { threadId: params.threadId };
+    if (serviceTier !== undefined) settings.serviceTier = serviceTier;
+    if (model) settings.model = model;
+    if (effort) settings.effort = effort;
+    await request("thread/settings/update", settings);
   }
   return request("thread/queue/add", submission);
 }
@@ -304,7 +308,7 @@ export class ThreadRouter {
       const clientUserMessageId = params.clientUserMessageId || randomUUID();
       if (method === "turn/start" && route.status?.type === "active") {
         method = "thread/queue/add";
-        params = { threadId: params.threadId, input: params.input, serviceTier: params.serviceTier };
+        params = { threadId: params.threadId, input: params.input, serviceTier: params.serviceTier, model: params.model, effort: params.effort };
       }
       params = { ...params, clientUserMessageId };
       clearTimeout(route.idle);

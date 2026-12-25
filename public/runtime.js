@@ -53,16 +53,19 @@ export function pushRoute(id) {
   return available(target) ? {target,id:id.slice(prefix[0].length)} : null;
 }
 
-let switching = false;
-export async function switchRuntime(next, threadId) {
+let switching = false, beforeSwitch;
+export async function switchRuntime(next, threadId, title) {
   if (!runtime || !available(next) || next === runtime || switching) return;
   switching = true;
   localStorage.setItem(selectionKey, next);
+  const opening = {target:next, recentThread:threadId, title:title || chatEnvironments().find(env=>env.id===next)?.label};
+  const ready = beforeSwitch?.(opening);
   try { await nativeStore()?.postMessage({key:selectionKey, value:next}); } catch {}
+  await ready;
   // A same-page reload stays in the existing root WKWebView. The new page
   // starts with fresh sockets, approval state, queue and pending RPC IDs.
   window.webkit?.messageHandlers?.mobile?.postMessage({kind:'offline'});
-  history.replaceState(threadId ? {recentThread:threadId, target:next} : null, '', location.pathname + '?runtime=' + next);
+  history.replaceState(threadId ? opening : null, '', location.pathname + '?runtime=' + next);
   location.reload();
 }
 
@@ -75,7 +78,8 @@ export async function restoreRuntime() {
   return true;
 }
 
-export function installRuntimeMenu(button, menu) {
+export function installRuntimeMenu(button, menu, onSwitch) {
+  beforeSwitch = onSwitch;
   if (!runtime) return;
   const badge = document.createElement('small');
   button.querySelector('strong').after(badge);

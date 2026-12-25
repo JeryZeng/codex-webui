@@ -4,6 +4,7 @@ export const LOCALE_PREFERENCES = Object.freeze(["system", "zh-CN", "en"]);
 const ZH_CN = Object.create(null);
 
 Object.assign(ZH_CN, {
+  "Could not sync model settings. Check your connection and try again.": "模型设置同步失败，请检查连接后重试。",
   "Pause task": "暂停任务",
   "Pause scheduled task?": "暂停这项定时任务？",
   "Future runs will be paused. A run already in progress can continue.": "将暂停后续执行，已经开始的任务会继续运行。",

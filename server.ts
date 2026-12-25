@@ -1,3 +1,4 @@
+import { modelPreferences } from "./model-preferences";
 import { VoiceSessions } from "./voice-sessions";
 import { AutomationService } from "./automation-service";
 import { RemoteGateway } from "./remote-gateway";
@@ -7,6 +8,7 @@ import { DaemonClient } from "./daemon-client";
 import { ThreadRouter } from "./thread-router";
 import { recallQueued, steerQueued } from "./queued-message";
 import { notificationSourceLimit } from "./public/notification-text.js";
+import { gzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import { statSync, createReadStream, existsSync, readFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -157,6 +159,11 @@ const mime: Record<string, string> = {
 };
 
 const versionedAssets = new Set(["/style.css", "/app.bundle.js", "/auth-bootstrap.js", "/favicon.svg"]);
+// Keep a single compressed copy per versioned shell asset across reloads.
+const compressedAssets = new Map<string, { version: string; body: Buffer }>();
+function acceptsGzip(req: IncomingMessage) {
+  return req.headers["accept-encoding"]?.split(",").some(entry => entry.trim() === "gzip");
+}
 const assetVersions = new Map<string, { stamp: string; version: string }>();
 
 function assetVersion(path: string) {
@@ -575,7 +582,14 @@ function createBackend(win: typeof windows) {
   }
 
   async function handleClient(client: WebSocket, message: any) {
-    try { client.send(JSON.stringify(await dispatchBrowserMessage(message, client))); }
+    try {
+      const reply = JSON.stringify(await dispatchBrowserMessage(message, client));
+      // Browser history reads can contain megabytes of repeated tool output.
+      // Only clients explicitly opting in can receive a binary gzip frame.
+      if (message?.acceptEncoding === "gzip" && reply.length >= 16384) {
+        client.send(gzipSync(reply, {level:1}));
+      } else client.send(reply);
+    }
     catch (error) { client.send(JSON.stringify(rpcErrorPayload(message?.id, error))); }
   }
 
@@ -717,6 +731,26 @@ function createBackend(win: typeof windows) {
       unauthorizedResponse(res);
       return;
     }
+    // Handle this before forwarding remote requests. A preference belongs to
+    // a gateway environment, independent of the lifetime of its SSH agent.
+    if (!agent && url.pathname === "/api/model-preferences") {
+      const runtime = url.searchParams.get("runtime") || "wsl";
+      res.setHeader("content-type", "application/json");
+      res.setHeader("cache-control", "no-store");
+      try {
+        if (req.method === "GET") return res.end(JSON.stringify(modelPreferences.read(runtime)));
+        if (req.method !== "PUT") { res.writeHead(405, {allow:"GET, PUT"}); return res.end(); }
+        if (req.headers["content-type"]?.split(";")[0] !== "application/json") {
+          res.writeHead(415); return res.end();
+        }
+        const input = await readJsonBody(req, 2048).catch(() => null);
+        const snapshot = modelPreferences.save(runtime, input);
+        return res.end(JSON.stringify(snapshot));
+      } catch (error) {
+        res.writeHead(error instanceof TypeError ? 400 : 503);
+        return res.end(JSON.stringify({error:"Model preferences unavailable"}));
+      }
+    }
     if (gateway && url.pathname === "/api/remotes") {
       res.setHeader("cache-control","no-store");
       res.setHeader("content-type","application/json; charset=utf-8");
@@ -772,6 +806,8 @@ function createBackend(win: typeof windows) {
       res.flushHeaders?.();
       res.write("retry: 1000\n\n");
       sseClients.add(res);
+      if (!agent) res.once("close", modelPreferences.watch(clientConfig.runtime,
+        message => res.write("data: " + JSON.stringify(message) + "\n\n")));
       res.write(`data: ${JSON.stringify({ type: "bridge/status", status: connected ? "connected" : "connecting", requests: requestSnapshot() })}\n\n`);
       req.on("close", () => sseClients.delete(res));
       return;
@@ -789,8 +825,11 @@ function createBackend(win: typeof windows) {
           ? { type: "rpc", id: payload.id, method: payload.method, params: payload.params || {} }
           : { type: payload.error ? "codex/error" : "codex/response", requestId: payload.requestId, requestKey: payload.requestKey, result: payload.result, error: payload.error };
         const reply = await dispatchBrowserMessage(message);
+        const body = JSON.stringify(reply);
+        const gzip = body.length >= 16384 && acceptsGzip(req);
+        if (gzip) res.setHeader("content-encoding", "gzip");
         res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
-        res.end(JSON.stringify(reply));
+        res.end(gzip ? gzipSync(body,{level:1}) : body);
       } catch (error) {
         res.writeHead(400, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
         res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
@@ -1100,11 +1139,24 @@ function createBackend(win: typeof windows) {
     }
     const version = url.searchParams.get("v");
     const immutable = version && versionedAssets.has(url.pathname) && version === assetVersion(url.pathname);
+    let compressed;
+    if (immutable && /\.(js|css)$/.test(url.pathname)) {
+      res.setHeader("vary","Accept-Encoding");
+      if (acceptsGzip(req)) {
+        let data = compressedAssets.get(url.pathname);
+        if (data?.version !== version) {
+          data = {version, body:gzipSync(readFileSync(file),{level:4})};
+          compressedAssets.set(url.pathname,data);
+        }
+        res.setHeader("content-encoding","gzip");
+        compressed = data.body;
+      }
+    }
     res.writeHead(200, {
       "content-type": mime[extname(file)] || "application/octet-stream",
       "cache-control": immutable ? "private, max-age=31536000, immutable" : "no-store",
     });
-    res.end(readFileSync(file));
+    res.end(compressed ?? readFileSync(file));
   }
 
   const sseKeepalive = setInterval(() => {
@@ -1140,6 +1192,8 @@ function createBackend(win: typeof windows) {
   }
   wss.on("connection", (client) => {
     clients.add(client);
+    if (!agent) client.once("close", modelPreferences.watch(clientConfig.runtime,
+      message => client.send(JSON.stringify(message))));
     client.send(JSON.stringify({ type: "bridge/status", status: connected ? "connected" : "connecting", requests: requestSnapshot() }));
     client.on("message", (raw) => {
       try { handleClient(client, JSON.parse(String(raw))); }

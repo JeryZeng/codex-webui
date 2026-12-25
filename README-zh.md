@@ -162,6 +162,12 @@ bun run start
 | `CODEX_AUTH_PATH` | `$CODEX_HOME/auth.json` | 可选的 Codex 认证文件精确路径 |
 | `PLAYWRIGHT_EXECUTABLE_PATH` | 自动检测 | 浏览器测试可选的 Chrome/Edge 路径 |
 
+## 跨设备共享模型设置
+
+连接同一 WebUI 的设备会同步同一对话的模型、推理强度和 Fast 开关。新对话继承当前环境最近一次手动选择，已有对话保留各自的设置。没有保存过设置的旧对话使用环境默认值。旧浏览器的本地偏好不会自动导入。
+
+设置从下次发送起生效，正在运行的任务会继续执行。Codex 原生队列对同一对话的待执行消息共用一套设置。网关按环境将选择保存到 `~/.config/codex-webui/model-preferences/`，也支持 `XDG_CONFIG_HOME`。草稿和上次打开的对话仍保存在设备上。
+
 ## 连接 SSH 主机和 Docker 容器
 
 1. 使用运行 WebUI 的账号在主机上验证 SSH 登录。核对并信任目标指纹，确保公钥登录无需交互。支持 `~/.ssh/config` 别名。目标主机或选中的容器需要 Unix shell、Node.js 20+、可写的 `/tmp` 和已经登录的 Codex CLI。

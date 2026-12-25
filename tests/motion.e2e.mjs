@@ -74,7 +74,7 @@ try {
     assert.equal(await pending.locator('i').first().evaluate(el=>getComputedStyle(el).animationName),reduced?'none':'skeleton-breathe');
     if(!phone){await page.emulateMedia({reducedMotion:'reduce'});assert.equal(await pending.locator('i').first().evaluate(el=>getComputedStyle(el).animationName),'none');await page.emulateMedia({reducedMotion:profile.reducedMotion})}
     held.get('slow').resolve();await root.getByText('Transcript for slow',{exact:true}).waitFor();
-    assert.equal(await page.inputValue('#prompt'),'unfinished draft');
+    assert.equal(await page.inputValue('#prompt'),'');
     if(!phone)assert(await page.locator('.thread-item[data-id=slow]').evaluate(e=>e===document.activeElement));
     const count=await page.evaluate(()=>motionProbe.newSceneEffects);
     const notify=(method,params)=>bridge.send(JSON.stringify({type:'codex/notification',payload:{method,params}}));
@@ -106,6 +106,7 @@ try {
     assert.deepEqual((await root.locator('.message-text').allTextContents()).map(text=>text.trim()),['Transcript for live','Newer than the snapshot']);
     await open('old');await waitRead('old');
     await open('fast');held.get('old').fail();
+    await page.waitForFunction(()=>document.querySelector('#prompt').value==='unfinished draft');
     await root.getByText('Transcript for fast',{exact:true}).waitFor();
     assert.equal(await root.getAttribute('aria-busy'),'false');
     assert.equal(await root.locator('[data-notice]').count(),0);
