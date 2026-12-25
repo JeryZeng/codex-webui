@@ -20,6 +20,7 @@ type Daemon = Pick<DaemonClient, "request" | "onMessage" | "onDisconnect" | "clo
 type Route = {
   status?: { type: string };
   subscribed: boolean;
+  voice?: boolean;
   joining?: Promise<any>;
   idle?: ReturnType<typeof setTimeout>;
   deferred?: any[];
@@ -58,6 +59,23 @@ export class ThreadRouter {
   }
 
   owns(id: string) { return this.routes.has(id); }
+
+  // Hold a shared subscription for the lifetime of its voice call, even
+  // between turns. Never retry realtime operations on a different writer.
+  voiceTarget(id: string) {
+    const route = this.routes.get(id);
+    if (!route) return {shared:false, request:this.local, release:() => {}};
+    if (!route.subscribed) throw Error("Codex daemon disconnected");
+    clearTimeout(route.idle);
+    route.voice = true;
+    return {
+      shared:true, request:(method: string, params: any) => this.daemon.request(method, params),
+      release:() => {
+        route.voice = false;
+        if (this.routes.get(id) === route && route.subscribed) this.releaseWhenIdle(id, route);
+      },
+    };
+  }
 
   // The recency index alone misses long-running tasks. Enumerate loaded IDs
   // without resuming any thread, then ask for metadata only for missing IDs.
@@ -134,7 +152,7 @@ export class ThreadRouter {
   // An idle WebUI subscription must not keep the daemon's writer alive forever.
   private releaseWhenIdle(id: string, route: Route) {
     clearTimeout(route.idle);
-    if (route.status?.type !== "idle" || route.turns.size || route.messages.size) return;
+    if (route.voice || route.status?.type !== "idle" || route.turns.size || route.messages.size) return;
     route.idle = setTimeout(() => {
       if (!route.subscribed || this.routes.get(id) !== route) return;
       this.forget(id, route);

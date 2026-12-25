@@ -98,6 +98,14 @@ Click a Markdown, text, log, or image link in a chat to preview it. Text preview
 
 For ChatGPT accounts that expose quota data, the sidebar shows the remaining five-hour and weekly allowance. A spinner marks sessions that are actively working. On touch devices, use the header toggle to open the sidebar.
 
+### Voice conversations
+
+Open WebUI over HTTPS or localhost, select the microphone, review the permissions and choose **Start voice**. The browser needs microphone access, an active WebSocket and WebRTC connectivity to OpenAI. The server needs no audio hardware. Voice uses the experimental Codex App Server realtime API, tested with Linux CLI 0.180.0 and ChatGPT sign-in.
+
+Spoken requests can start tasks or steer running work. Draft text and attachments stay unsent. New voice tasks use the model and permissions selected when the call starts. Running tasks keep their existing permissions. Spoken updates may summarize progress. Task messages and tool activity appear in the conversation as usual. Live captions appear only in the calling tab and clear when the call ends.
+
+Use **Mute mic** to pause input or **Mute audio** to silence playback. Hanging up, changing threads or leaving the page releases the microphone. Use the chat stop button to interrupt a running task.
+
 ### LAN password login
 
 To listen on your LAN, start the server without an authentication variable:

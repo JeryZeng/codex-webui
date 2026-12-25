@@ -119,6 +119,21 @@ __STYLES__
     <div class="composer-dock">
       <div id="messageQueue" aria-live="polite" hidden></div>
       <form class="composer" id="composer">
+        <section id="voicePanel" aria-label="Voice conversation" hidden>
+          <div class="voice-row">
+            <span id="voiceStatus" role="status"></span>
+            <button type="button" id="voiceStart">Start voice</button>
+            <button type="button" id="voiceMute" hidden>Mute mic</button>
+            <button type="button" id="voiceSound" hidden>Mute audio</button>
+            <button type="button" id="voiceEnd">Cancel</button>
+          </div>
+          <div id="voiceHint"></div>
+          <div id="voiceCaptions" data-i18n-ignore hidden>
+            <div hidden><strong id="voiceYou"></strong><span id="voiceUser"></span></div>
+            <div hidden><strong>Codex</strong><span id="voiceReply"></span></div>
+          </div>
+          <audio id="voiceAudio" autoplay playsinline></audio>
+        </section>
         <div id="editingMessage" hidden>
           <span class="icon-slot" data-icon="pencil"></span><span>Editing earlier message</span>
           <button type="button" aria-label="Cancel editing" title="Cancel editing"><span class="icon-slot" data-icon="x"></span></button>
@@ -128,6 +143,7 @@ __STYLES__
         <div id="composerImages" hidden></div>
         <div class="prompt-editor">
           <div id="promptHighlight" class="prompt-highlight" aria-hidden="true" data-i18n-ignore inert hidden></div>
+          <button type="button" class="composer-circle-button compact-voice" title="Voice conversation" aria-label="Voice conversation" aria-controls="voicePanel" aria-expanded="false"><span class="icon-slot" data-icon="mic"></span></button>
           <textarea id="prompt" rows="1" placeholder="Do anything" aria-label="Task prompt"></textarea>
         </div>
         <div class="composer-footer">
@@ -167,7 +183,7 @@ __STYLES__
               </svg>
             </span>
             <button type="button" class="composer-circle-button fast-control" id="fastButton" data-composer-control="fast" aria-label="Fast mode" aria-pressed="false" disabled><span class="icon-slot" data-icon="zap"></span></button>
-            <button type="button" class="composer-circle-button dictation-control" data-composer-control="dictation" title="Start dictation" aria-label="Start dictation"><span class="icon-slot" data-icon="mic"></span></button>
+            <button type="button" class="composer-circle-button dictation-control" data-composer-control="dictation" title="Voice conversation" aria-label="Voice conversation" aria-controls="voicePanel" aria-expanded="false"><span class="icon-slot" data-icon="mic"></span></button>
             <button class="send-button" id="sendButton" data-composer-control="send" type="submit" title="Send message" aria-label="Send message"><span class="icon-slot" data-icon="arrowUp"></span></button>
           </div>
         </div>

@@ -356,3 +356,17 @@ test("branch only through a completed turn and never forward browser overrides",
     expect(forks).toEqual([{threadId:"t", lastTurnId:"old", excludeTurns:true}]);
   } finally { router.close(); }
 });
+
+test("voice traffic stays on the resumed writer through the end of a call", async () => {
+  const { router, state, calls } = fixture();
+  expect(router.voiceTarget("new").shared).toBe(false);
+  await router.request("thread/resume", resume);
+  const target = router.voiceTarget("t");
+  expect(target.shared).toBe(true);
+  state.handler = method => method.startsWith("thread/realtime/") ? {} : undefined;
+  await target.request("thread/realtime/start", {threadId:"t"});
+  await target.request("thread/realtime/stop", {threadId:"t"});
+  target.release();
+  expect(calls.slice(-2)).toEqual(["thread/realtime/start","thread/realtime/stop"]);
+  router.close();
+});

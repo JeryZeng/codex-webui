@@ -1,3 +1,4 @@
+import { VoiceSessions } from "./voice-sessions";
 import { AutomationService } from "./automation-service";
 import { RemoteGateway } from "./remote-gateway";
 import { remoteNotifications, remoteTerminal, runAgent } from "./remote-agent";
@@ -220,11 +221,13 @@ function createBackend(win: typeof windows) {
     if (message.method === "serverRequest/resolved") message.params.requestId = daemonRequests.browserId(message.params.requestId);
     handleCodex(message, daemonRequests, notify);
   }, () => {
+    voice.reset(true);
     for (const { id, params } of daemonRequests.disconnect()) {
       broadcast({ type: "codex/notification", payload: { method: "serverRequest/resolved",
         params: { threadId: params.threadId, requestId: id } } });
     }
   });
+  const voice = new VoiceSessions(id => router.voiceTarget(id));
   let seq = 1;
   let codex: ChildProcessWithoutNullStreams | null = null;
   let stdoutBuffer = "";
@@ -264,7 +267,7 @@ function createBackend(win: typeof windows) {
         stdoutBuffer = stdoutBuffer.slice(pos + 1);
         if (!line) continue;
         try { handleCodex(JSON.parse(line)); }
-        catch (error) { console.error("[codex-webui] invalid app-server JSON:", line, error); }
+        catch (error) { console.error("[codex-webui] failed to handle app-server message", error instanceof Error ? error.name : "unknown"); }
       }
     });
     child.stderr.setEncoding("utf8");
@@ -277,6 +280,7 @@ function createBackend(win: typeof windows) {
       automations.reset();
       reviewDiffs.clear();
       requests.clear();
+      voice.reset(false);
       activeTurns.clear();
       turnSummaries.clear();
       threadNames.clear();
@@ -359,6 +363,11 @@ function createBackend(win: typeof windows) {
     }
     if (message.method) {
       const p = message.params || {};
+      if (message.method.startsWith("thread/realtime/")) {
+        voice.event(message.method, p, source === daemonRequests);
+        return;
+      }
+      if (message.method === "thread/closed") voice.event("thread/realtime/closed", p, source === daemonRequests);
       if (message.method === "serverRequest/resolved") source.resolve(p.requestId, p.threadId);
       if (message.method === "thread/closed") source.end(p.threadId);
       if (win && typeof p.thread?.cwd === "string") p.thread.cwd = windowsDisplayPath(p.thread.cwd);
@@ -483,12 +492,14 @@ function createBackend(win: typeof windows) {
     return { servers };
   }
 
-  async function dispatchBrowserMessage(message: any) {
+  async function dispatchBrowserMessage(message: any, client?: WebSocket) {
     const id = message?.id;
     if (message?.type === "rpc") {
       try {
         if (!isAllowedBrowserRpcMethod(message.method)) throw new Error("RPC method is not available to browser clients");
         const params = message.params || {};
+        if (message.method.startsWith("host/voice/"))
+          return { type: "rpc/result", id, result: await voice.handle(client, message.method, params) };
         if (message.method === "host/queue/recall") {
           const { input, clientUserMessageId } = await recallQueued(router.request, params);
           router.forgetQueued(params.threadId, clientUserMessageId);
@@ -564,7 +575,7 @@ function createBackend(win: typeof windows) {
   }
 
   async function handleClient(client: WebSocket, message: any) {
-    try { client.send(JSON.stringify(await dispatchBrowserMessage(message))); }
+    try { client.send(JSON.stringify(await dispatchBrowserMessage(message, client))); }
     catch (error) { client.send(JSON.stringify(rpcErrorPayload(message?.id, error))); }
   }
 
@@ -1134,7 +1145,7 @@ function createBackend(win: typeof windows) {
       try { handleClient(client, JSON.parse(String(raw))); }
       catch (error) { client.send(JSON.stringify({ type: "rpc/error", error: String(error) })); }
     });
-    client.on("close", () => clients.delete(client));
+    client.on("close", () => { clients.delete(client); voice.disconnect(client); });
   });
   terminalWss.on("connection", (client, req) => {
     let terminal: ReturnType<typeof createTerminalSession> | null = null;

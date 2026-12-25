@@ -596,7 +596,6 @@ details[open]>summary .files-tree-chevron{transform:rotate(90deg)}
 
 /* Measure the available row, including when the conversation sidebar is docked. */
 @container composer-tools (max-width:570px){
-  .dictation-control{display:none}
   #composerWeekly{height:36px}
   .weekly-badge{font-size:11px;padding:4px 5px;gap:4px}
   .weekly-badge svg{width:12px;height:12px}
@@ -1257,3 +1256,30 @@ html.mobile-device.mobile-wide{--sidebar-w:clamp(210px,29vw,260px)}
 #editingMessage:not([hidden]){gap:7px;font-size:13px;padding-inline:6px;grid-column:1/-1}
 #editingMessage button{margin-inline-start:auto}
 #historyDialog .permission-confirm-actions{margin-top:18px}
+
+/* Keep the microphone reachable without squeezing the mobile model picker. */
+.composer-dock{container:voice-dock / inline-size}
+.compact-voice{display:none}
+@container voice-dock (max-width:590px){
+  .dictation-control{display:none}
+  .compact-voice{display:inline-grid;position:absolute;right:8px;top:5px;z-index:1;width:38px;height:38px}
+  .prompt-editor #prompt{padding-right:50px}
+}
+.composer-circle-button[aria-controls=voicePanel][aria-expanded=true]{background:var(--app-hover);color:var(--app-text)}
+#voicePanel{margin:5px 5px 0;padding:6px 8px 9px;border-radius:17px;background:var(--app-hover);color:var(--app-text);font-size:13px;line-height:1.45}
+.voice-row{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.voice-row button{min-height:34px;padding:0 10px;border-radius:18px;font-size:12px;background:var(--app-input);color:var(--app-text)}
+.voice-row button:hover{filter:brightness(.92)}
+#voiceStart{color:var(--app-main);background:var(--app-text)}
+#voiceStatus{display:flex;align-items:center;gap:7px;font-weight:550;margin-right:auto;padding:4px}
+#voiceStatus::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--app-text-tertiary)}
+#voicePanel[data-state=live] #voiceStatus::before{background:#23b37a}
+#voicePanel[data-state=muted] #voiceStatus::before{background:#e49b31}
+#voicePanel[data-state] #voiceEnd{color:white;background:#bd373f}
+#voiceHint,#voiceCaptions{margin:4px 4px 0;color:var(--app-text-secondary);font-size:12px}
+#voiceCaptions>div{max-height:3em;overflow-y:auto;overflow-wrap:anywhere;white-space:pre-wrap;margin-top:5px;color:var(--app-text);font-size:13px}
+#voiceCaptions strong{margin-right:7px;color:var(--app-text-secondary);font-weight:500}
+@container voice-dock (max-width:400px){
+  .voice-row button{padding:0 8px;min-height:36px}
+  #voicePanel{padding-inline:5px}
+}

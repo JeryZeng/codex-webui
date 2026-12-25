@@ -1,0 +1,88 @@
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright';
+import { launchOptions } from './browser-runtime.mjs';
+
+const browser = await chromium.launch(launchOptions());
+try {
+  const page = await browser.newPage({locale:'zh-CN', viewport:{width:375,height:680}});
+  page.setDefaultTimeout(6000);
+  const errors = [], calls = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.addInitScript(() => {
+    if (window !== window.top) return;
+    localStorage.setItem('codex-webui-locale','zh-CN');
+    window.captures = 0;
+    navigator.mediaDevices.getUserMedia = async () => {
+      window.captures++;
+      const track = window.track = {enabled:true, stop() { this.stopped = true; }};
+      if (window.hold) await new Promise(resolve => { window.grant = resolve; });
+      return {getTracks:() => [track], getAudioTracks:() => [track]};
+    };
+    window.RTCPeerConnection = class {
+      addTrack() {}
+      createDataChannel() { return this.channel = {}; }
+      async createOffer() { return {sdp:'test-offer'}; }
+      async setLocalDescription() {}
+      async setRemoteDescription({sdp}) { if (sdp === 'test-answer') this.channel.onopen(); }
+      close() { this.channel.onclose(); }
+    };
+  });
+  const thread = {id:'chat',cwd:'/tmp',status:{type:'idle'},canAcceptDirectInput:true};
+  let notify;
+  await page.route('**/api/account', route=>route.fulfill({json:{type:'chatgpt'}}));
+  await page.routeWebSocket('**/ws', ws => {
+    notify = (method, params) => ws.send(JSON.stringify({type:'codex/notification',payload:{method,params}}));
+    ws.onMessage(raw => {
+      const {id,method,params} = JSON.parse(raw);
+      calls.push({method,params});
+      if (method === 'host/voice/start')
+        notify('thread/realtime/sdp',{threadId:'chat',sdp:'test-answer'});
+      const result = ['thread/start','thread/resume'].includes(method) ? {thread} : {data:[]};
+      ws.send(JSON.stringify({type:'rpc/result',id,result}));
+    });
+    ws.send(JSON.stringify({type:'bridge/status',status:'connected'}));
+  });
+  await page.goto(process.env.CODEX_WEBUI_TEST_URL || 'http://127.0.0.1:8899');
+  await page.waitForFunction(() => window.__codexWebuiDebug?.state.connected);
+  await page.evaluate(() => window.__codexWebuiDebug.startNewTask());
+  const mic = page.locator('[aria-controls="voicePanel"]:visible');
+  await page.fill('#prompt','unsent draft');
+  await mic.click();
+  assert.equal(await page.evaluate(() => window.captures),0);
+  await page.click('#voiceStart');
+  await page.waitForSelector('#voicePanel[data-state="live"]');
+  assert.equal(await page.inputValue('#prompt'),'unsent draft');
+  assert.equal(calls.find(c=>c.method==='host/voice/start').params.threadId,'chat');
+  notify('thread/realtime/transcript/delta',{threadId:'other',role:'user',delta:'private'});
+  notify('thread/realtime/transcript/delta',{threadId:'chat',role:'user',delta:'开始'});
+  notify('thread/realtime/transcript/delta',{threadId:'chat',role:'user',delta:'检查'});
+  notify('thread/realtime/transcript/done',{threadId:'chat',role:'assistant',text:'<b>收到</b>'});
+  await page.waitForSelector('#voiceReply:visible');
+  assert.equal(await page.textContent('#voiceUser'),'开始检查');
+  assert.equal(await page.innerHTML('#voiceReply'),'&lt;b&gt;收到&lt;/b&gt;');
+  await page.click('#voiceMute');
+  await page.click('#voiceSound');
+  assert.ok(await page.evaluate(() => !track.enabled && document.querySelector('#voiceAudio').muted));
+  await page.click('#voiceEnd');
+  assert.ok(await page.evaluate(() => track.stopped));
+  assert.equal(await page.textContent('#voiceUser'),'');
+  await page.setViewportSize({width:1280,height:800});
+  await mic.click();
+  await page.click('#voiceStart');
+  await page.waitForSelector('#voicePanel[data-state="live"]');
+  await page.evaluate(() => window.__codexWebuiDebug.startNewTask());
+  assert.ok(await page.evaluate(() => track.stopped));
+  await page.evaluate(() => { window.hold = true; });
+  await mic.click();
+  await page.click('#voiceStart');
+  await page.click('#voiceEnd');
+  await page.evaluate(() => window.grant());
+  await page.waitForFunction(() => track.stopped);
+  assert.equal(calls.filter(c=>c.method==='host/voice/start').length,2);
+  assert.equal(calls.filter(c=>c.method==='host/voice/stop').length,2);
+  assert.equal(calls.filter(c=>c.method.startsWith('turn/')).length,0);
+  assert.deepEqual(errors,[]);
+  console.log('PASS voice controls, draft preservation, scoped captions, navigation and late permission cleanup');
+} finally {
+  await browser.close();
+}
