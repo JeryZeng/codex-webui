@@ -39,6 +39,9 @@ function openSocket(home: string, win: Windows, command?:string[]) {
 }
 
 export class DaemonClient {
+  // RPC payload bytes across the shared proxy, before transport compression.
+  readonly traffic = {received:0, sent:0, sharedReads:0};
+  private reads = new Map<string, Promise<any>>();
   private socket?: WebSocket;
   private connecting?: Promise<void>;
   private pending = new Map<number, Pending>();
@@ -67,6 +70,7 @@ export class DaemonClient {
     socket.on("error", () => socket.terminate());
     socket.on("close", () => {
       if (this.socket !== socket) return;
+      this.reads.clear();
       this.socket = undefined;
       this.connecting = undefined;
       for (const pending of this.pending.values()) pending.reject(new Error("Codex daemon connection exited"));
@@ -74,9 +78,12 @@ export class DaemonClient {
       if (ready && !this.stopped) this.onDisconnect();
     });
     socket.on("message", data => {
+      const text = data.toString();
+      if (this.ssh) this.traffic.received += Buffer.byteLength(text);
       let msg;
-      try { msg = JSON.parse(data.toString()); } catch { socket.terminate(); return; }
+      try { msg = JSON.parse(text); } catch { socket.terminate(); return; }
       if (msg?.method) {
+        this.reads.clear();
         if (ready) this.onMessage(msg);
         return;
       }
@@ -107,7 +114,9 @@ export class DaemonClient {
 
   send(message: any) {
     if (this.stopped || this.socket?.readyState !== 1) throw new Error("Codex daemon connection exited");
-    this.socket.send(JSON.stringify(message));
+    const text = JSON.stringify(message);
+    if (this.ssh) this.traffic.sent += Buffer.byteLength(text);
+    this.socket.send(text);
   }
 
   private rpc(method: string, params: any, timeout: number) {
@@ -127,7 +136,22 @@ export class DaemonClient {
 
   async request(method: string, params: any) {
     await this.ready();
-    return this.rpc(method, params, 30000);
+    // Only share concurrent identical reads on one SSH backend. Never
+    // reuse a settled response or cross a write or notification boundary.
+    if (!this.ssh || !["thread/list","thread/loaded/list","thread/turns/list"].includes(method)) {
+      this.reads.clear();
+      return this.rpc(method, params, 30000);
+    }
+    const key = JSON.stringify([method,params]);
+    const pending = this.reads.get(key);
+    if (pending) {
+      this.traffic.sharedReads++;
+      return structuredClone(await pending);
+    }
+    const read = this.rpc(method,params,30000);
+    this.reads.set(key,read);
+    try { return await read; }
+    finally { if (this.reads.get(key) === read) this.reads.delete(key); }
   }
 
   close() {

@@ -1,3 +1,4 @@
+import { gzipIfSmaller, sendJSON } from "./web-transport";
 import { HistoryView } from "./thread-history-view";
 import { rpcErrorPayload } from "./public/bridge-errors.js";
 import { modelPreferences } from "./model-preferences";
@@ -210,11 +211,7 @@ class Link {
           const reply=await this.history.request(call.params || {}).then(
             result=>({type:"rpc/result",id:call.id,result}),
             error=>rpcErrorPayload(call.id,error));
-          const json=JSON.stringify(reply);
-          const gzip=json.length>=16384 && req.headers["accept-encoding"]?.split(",").some(v=>v.trim()==="gzip");
-          if (gzip) res.setHeader("content-encoding","gzip");
-          res.writeHead(200,{"content-type":"application/json","cache-control":"no-store"});
-          res.end(gzip?gzipSync(json,{level:1}):json);
+          sendJSON(req,res,reply);
           return;
         }
       }
@@ -271,8 +268,7 @@ class Link {
       if (frame.kind !== "data") return ws.close(1011,"Remote disconnected");
       // Older agents stay alive across gateway upgrades. Compress their text
       // replies here, and pass through already compressed frames unchanged.
-      if (gzip && !frame.binary && frame.data.length >= 16384)
-        ws.send(gzipSync(frame.data,{level:1}));
+      if (gzip && !frame.binary) ws.send(gzipIfSmaller(frame.data));
       else ws.send(frame.binary ? Buffer.from(frame.data,"base64") : frame.data);
     });
     if (bridge) {

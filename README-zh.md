@@ -177,7 +177,11 @@ bun run start
 
 服务器和环境保存在 WebUI 主机的 `~/.config/codex-webui/servers.json`，设置 `XDG_CONFIG_HOME` 时使用该配置目录。文件权限为 `0600`。所有有 WebUI 访问权限的客户端共用这些连接，也能使用目标账号的终端和文件权限。只向可信用户开放 WebUI。请勿在页面填写私钥或密码。
 
-默认通过压缩 SSH 连接运行 `codex app-server proxy`。Docker 使用 `docker exec -i`。若控制套接字不存在，WebUI 先执行 `codex app-server daemon start`。无需远端 WebUI 进程、额外监听端口或容器内的 SSH 服务。TUI 应使用同一用户和 `CODEX_HOME`，单独以 `--no-daemon` 运行的进程仍可能持有独占写锁。
+默认通过 SSH 运行 `codex app-server proxy`。客户端用 `-C` 请求压缩，是否生效取决于服务端协商结果。Docker 使用 `docker exec -i`。若控制套接字不存在，WebUI 先执行 `codex app-server daemon start`。无需远端 WebUI 进程、额外监听端口或容器内的 SSH 服务。TUI 应使用同一用户和 `CODEX_HOME`，单独以 `--no-daemon` 运行的进程仍可能持有独占写锁。
+
+WebUI 对聊天列表做增量传输，并合并连续的文本和命令输出。远程环境优先使用实时事件，定期检查会话版本。若版本相同且距上次完整核对不足 8 秒，轮询可跳过重复的轮次内容。重新连接、切回前台和任务完成会立即同步。远端无需额外的压缩进程。
+
+在「设置 → 通用 → 网络流量」可查看当前聊天 WebSocket 的下行消息体积。节省比例按精简和压缩前后的字节数计算，未计入减少请求次数的收益。远程 Codex 的收发量按环境汇总，显示 SSH 封装前的 RPC 数据。两项都不含网络协议开销、独立终端和 WebRTC 音频。
 
 WebUI 使用 Codex 的文件接口浏览目录和读取小文件。大文件、视频分段、终端和 Git 操作按需走 SSH。WebUI 主机负责页面、历史精简和推送。网络中断后自动重连并核对已提交的任务和队列，避免重发。守护进程和容器保持运行时，已提交的任务可继续执行。网关进程重启后重新打开环境即可读取历史，重启期间完成的通知不保证补发。终端连接会随 SSH 断开。
 

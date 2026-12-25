@@ -1,3 +1,5 @@
+import { listInterval } from './polling.js';
+import { listPoller } from './list-revisions.js';
 import { chatEnvironments, runtime, switchRuntime } from './runtime.js';
 import { codexIcon } from './codex-icons.js';
 
@@ -17,20 +19,23 @@ function cached(id) {
 
 // A request always names its own environment. The active page's endpoint()
 // helper would redirect all of these reads to the currently selected host.
-async function read(id, method, params, signal) {
+async function read(id, method, params, signal, listRevision) {
   const response = await fetch('/api/rpc?runtime=' + encodeURIComponent(id), {
     method:'POST', headers:{'content-type':'application/json'}, cache:'no-store', signal,
-    body:JSON.stringify({id:1, method, params}),
+    body:JSON.stringify({id:1, method, params, listRevision}),
   });
   if (!response.ok) throw new Error('Unavailable');
   const reply = await response.json();
-  if (!Array.isArray(reply.result?.data)) throw new Error(reply.error || 'Unavailable');
+  if (!Array.isArray(reply.result?.data) && !(listRevision && reply.result?.listBase === listRevision && reply.result.data === null)) throw new Error(reply.error || 'Unavailable');
   return reply.result;
 }
 const pageParams = {limit:50,sortKey:'recency_at',sortDirection:'desc',useStateDbOnly:true};
 async function recentPage(group, signal) {
   if (!group.legacy) {
-    try { return await read(group.id,'host/threads/recent',{},signal); }
+    try {
+      group.poll ??= listPoller();
+      return await group.poll(revision => read(group.id,'host/threads/recent',{},signal,revision));
+    }
     catch (error) {
       // Keep using a running SSH agent from before the recent-chats RPC.
       if (!/not available to browser clients/.test(error.message)) throw error;
@@ -144,13 +149,18 @@ export function installRecentChats({state, t, titleOf, formatAge, openThread, sh
       }
     },300);
   }
-  function poll() {
+  function poll(periodic = false) {
     clearTimeout(timer);
     if (!visible || document.hidden) return;
     syncGroups();
-    for (const group of groups.values()) void refresh(group);
+    const now = performance.now();
+    for (const group of groups.values()) {
+      if (periodic === true && now < group.nextPoll) continue;
+      group.nextPoll = now + listInterval(group.id,true,false);
+      void refresh(group);
+    }
     render();
-    timer = setTimeout(poll,6000);
+    timer = setTimeout(() => poll(true),6000);
   }
   function model(group, query) {
     const current = group.id === here;

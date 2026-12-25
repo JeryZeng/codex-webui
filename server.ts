@@ -10,7 +10,7 @@ import { DaemonClient } from "./daemon-client";
 import { ThreadRouter } from "./thread-router";
 import { recallQueued, steerQueued } from "./queued-message";
 import { notificationSourceLimit } from "./public/notification-text.js";
-import { gzipSync } from "node:zlib";
+import { BridgeWriter, TerminalWriter, ListRevisions, compressAsset, encoding, gzipIfSmaller, sendJSON } from "./web-transport";
 import { createHash } from "node:crypto";
 import { statSync, createReadStream, existsSync, readFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -161,11 +161,8 @@ const mime: Record<string, string> = {
 };
 
 const versionedAssets = new Set(["/style.css", "/app.bundle.js", "/auth-bootstrap.js", "/favicon.svg"]);
-// Keep a single compressed copy per versioned shell asset across reloads.
+// Keep the current version per encoding, independent of the client cache.
 const compressedAssets = new Map<string, { version: string; body: Buffer }>();
-function acceptsGzip(req: IncomingMessage) {
-  return req.headers["accept-encoding"]?.split(",").some(entry => entry.trim() === "gzip");
-}
 const assetVersions = new Map<string, { stamp: string; version: string }>();
 
 function assetVersion(path: string) {
@@ -178,6 +175,38 @@ function assetVersion(path: string) {
   const version = createHash("sha256").update(readFileSync(file)).digest("hex").slice(0, 20);
   assetVersions.set(path, { stamp, version });
   return version;
+}
+
+// Cache only known application assets. File downloads and arbitrary
+// workspace paths never enter this cache.
+function sendAsset(req: IncomingMessage, res: ServerResponse, file: string, cache: string) {
+  const type = extname(file);
+  res.setHeader("content-type",mime[type] || "application/octet-stream");
+  res.setHeader("cache-control",cache);
+  if (/^\.(js|css|svg)$/.test(type)) {
+    const stat = statSync(file);
+    const version = `W/"${stat.ino}-${stat.mtimeMs}-${stat.size}"`;
+    res.setHeader("vary","Accept-Encoding");
+    res.setHeader("etag",version);
+    if (req.headers["if-none-match"] === version) {
+      res.writeHead(304);
+      res.end();
+      return;
+    }
+    const format = encoding(req.headers["accept-encoding"],true);
+    if (format && stat.size >= 1024) {
+      const key = format + ":" + file;
+      let data = compressedAssets.get(key);
+      if (data?.version !== version) {
+        data = {version,body:compressAsset(readFileSync(file),format)};
+        compressedAssets.set(key,data);
+      }
+      res.setHeader("content-encoding",format);
+      res.end(data.body);
+      return;
+    }
+  }
+  res.end(readFileSync(file));
 }
 
 // Each runtime owns a child, control socket, subscribers, requests, approvals,
@@ -207,7 +236,8 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
     return path.startsWith("~/") ? resolve(homeDir, path.slice(2)) : mountPath(path);
   };
   const pushId = (id: string) => direct && id ? direct.target.env.id + "_" + id : win && id ? "win_" + id : id;
-  const clients = new Set<WebSocket>();
+  const clients = new Map<WebSocket, BridgeWriter>();
+  const lists = new ListRevisions();
   const sseClients = new Set<ServerResponse>();
   const terminalSessions = new Map<WebSocket, ReturnType<typeof createTerminalSession>>();
   const pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
@@ -255,7 +285,7 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
         params: { threadId: params.threadId, requestId: id } } });
     }
   }, !!direct);
-  const voice = new VoiceSessions(id => router.voiceTarget(id));
+  const voice = new VoiceSessions(id => router.voiceTarget(id), (client,text) => clients.get(client)?.send(text));
   let seq = 1;
   let codex: ChildProcessWithoutNullStreams | null = null;
   let stdoutBuffer = "";
@@ -516,7 +546,7 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
 
   function broadcast(data: any) {
     const text = JSON.stringify(data);
-    for (const client of clients) if (client.readyState === WebSocket.OPEN) client.send(text);
+    for (const writer of clients.values()) writer.event(data,text);
     for (const client of sseClients) if (!client.writableEnded) client.write(`data: ${text}\n\n`);
   }
 
@@ -542,13 +572,19 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
     const page = await router.request(method,params);
     if (params.itemsView==="full") recordTurnDataFromRpc(method,params,page);
     return page;
-  });
+  }, !!direct);
 
   async function dispatchBrowserMessage(message: any, client?: WebSocket) {
     const id = message?.id;
     if (message?.type === "rpc") {
       try {
         if (!isAllowedBrowserRpcMethod(message.method)) throw new Error("RPC method is not available to browser clients");
+        if (message.method === "host/traffic" && client) {
+          const writer = clients.get(client);
+          writer?.flush();
+          return {type:"rpc/result",id,result:{...writer?.stats,...(direct ? {remote:daemon.traffic} : {})}};
+        }
+        if (message.method === "host/traffic") throw Error("WebSocket required");
         const params = message.params || {};
         if (message.method.startsWith("host/voice/"))
           return { type: "rpc/result", id, result: await voice.handle(client, message.method, params) };
@@ -636,15 +672,16 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
   }
 
   async function handleClient(client: WebSocket, message: any) {
+    const writer = clients.get(client);
+    if (!writer) return;
+    if (message?.acceptEncoding === "gzip") writer.gzip = true;
     try {
-      const reply = JSON.stringify(await dispatchBrowserMessage(message, client));
-      // Browser history reads can contain megabytes of repeated tool output.
-      // Only clients explicitly opting in can receive a binary gzip frame.
-      if (message?.acceptEncoding === "gzip" && reply.length >= 16384) {
-        client.send(gzipSync(reply, {level:1}));
-      } else client.send(reply);
-    }
-    catch (error) { client.send(JSON.stringify(rpcErrorPayload(message?.id, error))); }
+      const full = await dispatchBrowserMessage(message, client);
+      const reply = lists.encode(full, message);
+      const text = JSON.stringify(reply);
+      if (reply !== full && reply.result.data === null) writer.stats.unchanged++;
+      writer.send(text, Buffer.byteLength(reply === full ? text : JSON.stringify(full)));
+    } catch (error) { writer.send(JSON.stringify(rpcErrorPayload(message?.id, error))); }
   }
 
   const clientConfig = {
@@ -658,7 +695,7 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
       effort: process.env.CODEX_WEBUI_DEFAULT_EFFORT?.trim() || "",
     },
   };
-  function sendShell(res: ServerResponse, authenticated: boolean, overrides: object = {}) {
+  function sendShell(req: IncomingMessage, res: ServerResponse, authenticated: boolean, overrides: object = {}) {
     const config = {...clientConfig, hasWindows:!!windows, remotes:gateway?.store.menu(), ...overrides};
     const file = resolvePublicAsset("/", publicDir);
     if (!file) {
@@ -678,8 +715,10 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
         return version ? `${attr}="${path}?v=${version}"` : tag;
       })
       .replace("__STARTUP__", startup);
-    res.writeHead(200, { "content-type": mime[".html"], "cache-control": "private, no-store" });
-    res.end(html);
+    const body = encoding(req.headers["accept-encoding"]) ? gzipIfSmaller(html) : html;
+    if (typeof body !== "string") res.setHeader("Content-Encoding","gzip");
+    res.writeHead(200, { "content-type": mime[".html"], "cache-control": "private, no-store", "vary":"Accept-Encoding" });
+    res.end(body);
   }
 
   async function http(req: IncomingMessage, res: ServerResponse) {
@@ -700,11 +739,11 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
       if (target && gateway) {
         try {
           const {home, defaultCwd, reviewRoot, historyView} = await gateway.link(target).connect();
-          sendShell(res, true, {runtime:id,home,defaultCwd,reviewRoot,projectless:false,proxyHistory:!historyView});
+          sendShell(req, res, true, {runtime:id,home,defaultCwd,reviewRoot,projectless:false,proxyHistory:!historyView});
         } catch (error:any) {
-          sendShell(res, true, {runtime:id,home:"/",defaultCwd:target.env.cwd || "/",reviewRoot:"/",remoteError:error.message});
+          sendShell(req, res, true, {runtime:id,home:"/",defaultCwd:target.env.cwd || "/",reviewRoot:"/",remoteError:error.message});
         }
-      } else sendShell(res, authenticated);
+      } else sendShell(req, res, authenticated);
       return;
     }
     const loginAssets = new Set(["/style.css", "/favicon.svg", "/auth-bootstrap.js", "/i18n.js", "/codex-brand.js"]);
@@ -878,14 +917,10 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
         // A 25 MiB image selection grows by a third when encoded for Codex.
         const payload = await readJsonBody(req, url.pathname === "/api/rpc" ? 35 * 1024 * 1024 : undefined);
         const message = url.pathname === "/api/rpc"
-          ? { type: "rpc", id: payload.id, method: payload.method, params: payload.params || {} }
+          ? { type: "rpc", id: payload.id, method: payload.method, params: payload.params || {}, listRevision:payload.listRevision }
           : { type: payload.error ? "codex/error" : "codex/response", requestId: payload.requestId, requestKey: payload.requestKey, result: payload.result, error: payload.error };
         const reply = await dispatchBrowserMessage(message);
-        const body = JSON.stringify(reply);
-        const gzip = body.length >= 16384 && acceptsGzip(req);
-        if (gzip) res.setHeader("content-encoding", "gzip");
-        res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
-        res.end(gzip ? gzipSync(body,{level:1}) : body);
+        sendJSON(req, res, lists.encode(reply, message));
       } catch (error) {
         res.writeHead(400, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
         res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
@@ -893,13 +928,11 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
       return;
     }
     if (url.pathname === "/api/health") {
-      res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-      res.end(JSON.stringify({ ok: true, codex: connected, transport:clientConfig.transport, version: "0.2.0", apns: agent ? process.env.CODEX_WEBUI_NOTIFY === "true" : !!apns }));
+      sendJSON(req, res, { ok: true, codex: connected, transport:clientConfig.transport, version: "0.2.0", apns: agent ? process.env.CODEX_WEBUI_NOTIFY === "true" : !!apns });
       return;
     }
     if (url.pathname === "/api/config") {
-      res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-      res.end(JSON.stringify(clientConfig));
+      sendJSON(req, res, clientConfig);
       return;
     }
     if (files && !["/api/account","/api/account/avatar","/api/review/patch"].includes(url.pathname))
@@ -907,8 +940,7 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
     if (url.pathname === "/api/workspace/context") {
       try {
         const context = readWorkspaceContext(mounted(url.searchParams.get("cwd")), win?.accessRoots() ?? browseRoots);
-        res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-        res.end(JSON.stringify({...context, cwd: display(context.cwd)}));
+        sendJSON(req, res, {...context, cwd: display(context.cwd)});
       } catch (error) {
         res.writeHead(400, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
         res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
@@ -920,8 +952,7 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
         const cwd = mounted(url.searchParams.get("cwd"));
         const query = url.searchParams.get("query") || "";
         const items = await searchWorkspaceFiles(cwd, query, { allowedRoots: win?.accessRoots() ?? browseRoots, limit: 30 });
-        res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-        res.end(JSON.stringify({ cwd: display(cwd), query, items }));
+        sendJSON(req, res, { cwd: display(cwd), query, items });
       } catch (error) {
         res.writeHead(400, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
         res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
@@ -1071,8 +1102,7 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
           res.end(JSON.stringify({ error: "Profile avatar unavailable" }));
           return;
         }
-        res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-        res.end(JSON.stringify(toPublicAccountIdentity(await resolveAccountIdentity({ account: null, requiresOpenaiAuth: true }))));
+        sendJSON(req, res, toPublicAccountIdentity(await resolveAccountIdentity({ account: null, requiresOpenaiAuth: true })));
       }
       return;
     }
@@ -1104,20 +1134,18 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
         const roots = workspaceRoot ? [resolveBrowsePath(mounted(workspaceRoot), win ? allowed : [...allowed, defaultCwd], homeDir)] : allowed;
         const input = url.searchParams.get("path") || workspaceRoot || "~";
         if (win && !workspaceRoot && input === "/") {
-          res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
-          res.end(JSON.stringify({path:"/", parent:null, folders:roots.map(root=>({name:display(root), path:display(root)}))}));
+          sendJSON(req, res, {path:"/", parent:null, folders:roots.map(root=>({name:display(root), path:display(root)}))});
           return;
         }
         const path = resolveBrowsePath(win ? mounted(input) : input, roots, homeDir);
         if (!isDirectory(path)) throw new Error("Directory not found");
         const listing = listFolders(path, roots, { includeFiles: Boolean(workspaceRoot) });
-        res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
         if (win) {
           listing.path = display(listing.path);
           listing.parent = listing.parent ? display(listing.parent) : workspaceRoot ? null : "/";
           for (const row of [...listing.folders, ...(listing.files || [])]) row.path = display(row.path);
         }
-        res.end(JSON.stringify(listing));
+        sendJSON(req, res, listing);
       } catch (error) {
         res.writeHead(400, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
         res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
@@ -1150,8 +1178,7 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
           if (typeof cwd !== "string" || !cwd) throw new Error("Thread working directory is unavailable");
           const result = files ? await files.review(cwd,stored.diff,requestPayload.action) : await applyReviewPatch({ cwd: mounted(cwd), diff: stored.diff, action: requestPayload.action }, reviewRoots);
           success = true;
-          res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-          res.end(JSON.stringify(result));
+          sendJSON(req, res, result);
         } catch (error) {
           res.writeHead(400, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
           res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
@@ -1164,8 +1191,7 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
     if (url.pathname === "/vendor/mermaid.min.js") {
       const file = resolve(appRoot, "node_modules/mermaid/dist/mermaid.min.js");
       if (!existsSync(file)) { res.writeHead(404); res.end(); return; }
-      res.writeHead(200, { "content-type": mime[".js"], "cache-control": "private, no-cache" });
-      res.end(readFileSync(file));
+      sendAsset(req,res,file,"private, no-cache");
       return;
     }
     if (url.pathname.startsWith("/vendor/katex/")) {
@@ -1177,8 +1203,7 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
       if (!file) {
         res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }); res.end("Not found"); return;
       }
-      res.writeHead(200, { "content-type": mime[extname(file)] || "application/octet-stream", "cache-control": "public, max-age=86400" });
-      res.end(readFileSync(file));
+      sendAsset(req,res,file,"public, max-age=86400");
       return;
     }
     if (url.pathname === "/vendor/xterm/xterm.css") {
@@ -1187,8 +1212,7 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
       if (!file) {
         res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }); res.end("Not found"); return;
       }
-      res.writeHead(200, { "content-type": "text/css; charset=utf-8", "cache-control": "public, max-age=86400" });
-      res.end(readFileSync(file));
+      sendAsset(req,res,file,"public, max-age=86400");
       return;
     }
     const file = resolvePublicAsset(url.pathname, publicDir);
@@ -1197,24 +1221,8 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
     }
     const version = url.searchParams.get("v");
     const immutable = version && versionedAssets.has(url.pathname) && version === assetVersion(url.pathname);
-    let compressed;
-    if (immutable && /\.(js|css)$/.test(url.pathname)) {
-      res.setHeader("vary","Accept-Encoding");
-      if (acceptsGzip(req)) {
-        let data = compressedAssets.get(url.pathname);
-        if (data?.version !== version) {
-          data = {version, body:gzipSync(readFileSync(file),{level:4})};
-          compressedAssets.set(url.pathname,data);
-        }
-        res.setHeader("content-encoding","gzip");
-        compressed = data.body;
-      }
-    }
-    res.writeHead(200, {
-      "content-type": mime[extname(file)] || "application/octet-stream",
-      "cache-control": immutable ? "private, max-age=31536000, immutable" : "no-store",
-    });
-    res.end(compressed ?? readFileSync(file));
+    sendAsset(req,res,file,immutable ? "private, max-age=31536000, immutable" :
+      url.pathname === "/markdown-preview.bundle.js" ? "private, no-cache" : "no-store");
   }
 
   const sseKeepalive = setInterval(() => {
@@ -1249,20 +1257,26 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
     target.handleUpgrade(req, socket, head, client => target.emit("connection", client, req));
   }
   wss.on("connection", (client) => {
-    clients.add(client);
+    const writer = new BridgeWriter(data => {
+      if (client.readyState === WebSocket.OPEN) client.send(data);
+    });
+    clients.set(client,writer);
     if (!agent) client.once("close", modelPreferences.watch(clientConfig.runtime,
-      message => client.send(JSON.stringify(message))));
-    client.send(JSON.stringify({ type: "bridge/status", historyView: true, status: connected ? "connected" : "connecting", requests: requestSnapshot() }));
+      message => writer.send(JSON.stringify(message))));
+    writer.send(JSON.stringify({ type: "bridge/status", traffic:true, historyView: true, status: connected ? "connected" : "connecting", requests: requestSnapshot() }));
     client.on("message", (raw) => {
       try { handleClient(client, JSON.parse(String(raw))); }
-      catch (error) { client.send(JSON.stringify({ type: "rpc/error", error: String(error) })); }
+      catch (error) { writer.send(JSON.stringify({ type: "rpc/error", error: String(error) })); }
     });
-    client.on("close", () => { clients.delete(client); voice.disconnect(client); });
+    client.on("close", () => { writer.close(); clients.delete(client); voice.disconnect(client); });
   });
   terminalWss.on("connection", (client, req) => {
     let terminal: ReturnType<typeof createTerminalSession> | null = null;
     try {
       const url = new URL(req.url || "/terminal", "http://localhost");
+      const output = new TerminalWriter(url.searchParams.get("encoding") === "gzip", data => {
+        if (client.readyState === WebSocket.OPEN) client.send(data);
+      });
       const requested = url.searchParams.get("cwd");
       const cwd = files ? files.path(requested) : win ? resolveBrowsePath(mounted(requested), win.accessRoots(), homeDir)
         : resolveTerminalCwd(requested, browseRoots, defaultCwd);
@@ -1270,8 +1284,9 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
         cwd, windowsShell: win?.shell,
         cols: 100,
         rows: 24,
-        onData: data => { if (client.readyState === WebSocket.OPEN) client.send(data); },
+        onData: data => output.push(data),
         onExit: event => {
+          output.flush();
           if (client.readyState === WebSocket.OPEN) {
             client.send(`\r\n[Process exited ${event.exitCode}]\r\n`);
             client.close(1000, "Terminal exited");
@@ -1313,7 +1328,7 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
     clearInterval(sseKeepalive);
     for (const item of pending.values()) item.reject(new Error("Codex WebUI is shutting down"));
     pending.clear();
-    for (const client of clients) client.terminate();
+    for (const client of clients.keys()) client.terminate();
     clients.clear();
     for (const client of sseClients) client.end();
     sseClients.clear();

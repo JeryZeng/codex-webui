@@ -37,12 +37,12 @@ export function historyTurn(turn:any, cursor:string|null) {
 
 // Only the immediately preceding running snapshot is needed to produce a
 // patch. Concurrent readers with another base get a self-contained reply.
-type Running = {revision:string; turn:any; bytes:number};
+type Running = {revision:string; turn:any; bytes:number; marker?:string; checked:number};
 export class HistoryView {
   private running = new Map<string,Running>();
   private bytes = 0;
 
-  constructor(private read:Read) {}
+  constructor(private read:Read, private remote=false) {}
 
   private async list(threadId:string, cursor:string|null, itemsView:string, size=limit) {
     const page = await this.read("thread/turns/list",{threadId,cursor,limit:size,sortDirection:"desc",itemsView});
@@ -51,7 +51,7 @@ export class HistoryView {
     return page;
   }
 
-  private remember(threadId:string, turn:any, revision:string|null) {
+  private remember(threadId:string, turn:any, revision:string|null, marker?:string) {
     const remove = (key:string) => {
       this.bytes -= this.running.get(key)?.bytes || 0;
       this.running.delete(key);
@@ -61,7 +61,7 @@ export class HistoryView {
     const snapshot=JSON.stringify(turn);
     const bytes = Buffer.byteLength(snapshot);
     if (bytes > 8*1024*1024) return;
-    this.running.set(threadId,{turn:JSON.parse(snapshot),revision,bytes});
+    this.running.set(threadId,{turn:JSON.parse(snapshot),revision,bytes,marker,checked:performance.now()});
     this.bytes += bytes;
     while (this.bytes > 24*1024*1024 || this.running.size > 16) remove(this.running.keys().next().value!);
   }
@@ -91,7 +91,7 @@ export class HistoryView {
     throw new Error("Conversation changed. Refresh and try again.");
   }
 
-  async request({threadId,op,cursor=null,turnId,itemId,revision,stamp,active}:any) {
+  async request({threadId,op,cursor=null,turnId,itemId,revision,stamp,active,periodic}:any) {
     if (!validId(threadId) || (cursor!==null && (typeof cursor!=="string" || cursor.length>8192)))
       throw new Error("Invalid conversation");
     if (op==="output" && validId(turnId) && validId(itemId)) {
@@ -104,17 +104,30 @@ export class HistoryView {
     if (op==="detail" && validId(turnId)) return this.detail(threadId,turnId,cursor);
     if (op!=="page" && op!=="sync") throw new Error("Invalid history operation");
     const sync = op==="sync";
+    let heads, runningMarker;
     if (sync && (active || revision)) {
+      // Only periodic reads may use a persisted revision. In-memory events
+      // can precede persistence, so force a full check at least every 8s
+      // when polling frequently. Explicit sync and reconnect bypass this.
+      const saved = this.running.get(threadId);
+      if (this.remote && periodic && saved && revision===saved.revision && turnId===saved.turn.id) {
+        heads = await this.list(threadId,null,"notLoaded");
+        if (heads.itemsRevision && heads.data[0]?.id===turnId && heads.data[0].status==="inProgress") {
+          runningMarker = heads.itemsRevision;
+          if (saved.marker===runningMarker && performance.now()-saved.checked<8000 &&
+              this.running.get(threadId)===saved) return {unchanged:true,revision};
+        }
+      }
       const live = await this.read("host/thread/live",{threadId}).catch(()=>null);
       const turn = live?.active && live.turn || (await this.list(threadId,null,"full",1)).data[0];
-      if (turn?.status==="inProgress" && (!turnId || turn.id===turnId)) return this.progress(threadId,visibleTurn(turn,null),revision);
+      if (turn?.status==="inProgress" && (!turnId || turn.id===turnId)) return this.progress(threadId,visibleTurn(turn,null),revision,runningMarker);
     }
 
     // A cheap persisted history revision also detects edits/reverts within
     // the same second. Never use a timestamp alone as a cache validator.
     let marker:string|null = null;
     if (!cursor) {
-      const heads = await this.list(threadId,null,"notLoaded");
+      heads ??= await this.list(threadId,null,"notLoaded");
       if (heads.itemsRevision && heads.data.every((turn:any)=>turn.status!=="inProgress")) {
         marker = fingerprint([heads.itemsRevision, heads.data.map((t:any)=>[t.id,t.status,t.completedAt])]);
         if (marker===stamp && !active && !revision) return {unchanged:true,stamp:marker,nextCursor:heads.nextCursor};
@@ -124,15 +137,22 @@ export class HistoryView {
     const data = page.data.map((turn:any)=>historyTurn(turn,cursor));
     const latest = data[0];
     const next = latest?.status==="inProgress" ? fingerprint(latest) : null;
-    if (!cursor) this.remember(threadId,latest,next);
+    if (!cursor) this.remember(threadId,latest,next,
+      heads?.data[0]?.id===latest?.id ? heads?.itemsRevision : undefined);
     return {data,nextCursor:page.nextCursor,stamp:next ? null : marker,revision:next};
   }
 
-  private progress(threadId:string,turn:any,base?:string) {
+  private progress(threadId:string,turn:any,base?:string,marker?:string) {
     const revision = fingerprint(turn);
-    if (base===revision) return {unchanged:true,revision};
     const previous = this.running.get(threadId);
-    this.remember(threadId,turn,revision);
+    if (base===revision) {
+      if (previous?.revision===revision) {
+        previous.marker = marker;
+        previous.checked = performance.now();
+      }
+      return {unchanged:true,revision};
+    }
+    this.remember(threadId,turn,revision,marker);
     if (!previous || base!==previous.revision || previous.turn.id!==turn.id)
       return {turn,revision};
     const {items,...header} = turn;

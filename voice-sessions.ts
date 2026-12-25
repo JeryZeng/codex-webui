@@ -21,7 +21,8 @@ const events = new Set(["sdp", "transcript/delta", "transcript/done", "error", "
 export class VoiceSessions {
   private calls = new Map<string, Call>();
 
-  constructor(private target: (threadId: string) => Target) {}
+  constructor(private target: (threadId: string) => Target,
+    private send = (client: WebSocket, text: string) => client.send(text)) {}
 
   async handle(owner: WebSocket | undefined, method: string, params: any) {
     if (!owner || owner.readyState !== 1) throw Error("Voice requires a WebSocket connection");
@@ -97,6 +98,6 @@ export class VoiceSessions {
     if (kind === "closed") this.release(id, call);
     if (call.closing || call.owner.readyState !== 1) return;
     const payload = {method, params: kind === "error" ? {threadId:id} : params};
-    call.owner.send(JSON.stringify({type:"codex/notification", payload}));
+    this.send(call.owner, JSON.stringify({type:"codex/notification", payload}));
   }
 }

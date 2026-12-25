@@ -17,6 +17,7 @@ const BROWSER_RPC_METHODS = new Set([
   "host/voice/start",
   "host/voice/stop",
   "host/threads/recent",
+  "host/traffic",
   "host/thread/fork",
   "host/thread/forkAt",
   "host/thread/revertPreview",

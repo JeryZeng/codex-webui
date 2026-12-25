@@ -1,3 +1,4 @@
+import { sendJSON } from "./web-transport";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { spawn } from "node:child_process";
 import { basename, dirname, extname, resolve } from "node:path";
@@ -114,8 +115,7 @@ export class NativeFiles {
     res.setHeader("x-content-type-options","nosniff");
     const query=url.searchParams,route=url.pathname;
     const json=(data:any,status=200)=>{
-      res.writeHead(status,{"content-type":"application/json; charset=utf-8"});
-      res.end(JSON.stringify(data));
+      sendJSON(req,res,data,status);
     };
     const file=["/api/files/download","/api/images/local","/api/files/preview-asset"].includes(route);
     try {

@@ -80,3 +80,34 @@ test("history cache is bounded and scoped to each runtime",()=>{
   cache.save("9",null);
   expect(historyCache("wsl",storage).read("9")).toBeNull();
 });
+
+test("SSH periodic sync checks headers, explicit reads and changed snapshots bypass the shortcut",async()=>{
+  let rev="a", full=0;
+  let current={...turn,status:"inProgress"};
+  const view=new HistoryView(async(method,params)=>{
+    if(method==="host/thread/live")return null;
+    if(params.itemsView==="notLoaded")return {itemsRevision:rev,data:[{...current,items:[]}]};
+    full++;
+    return {data:[structuredClone(current)]};
+  },true);
+  const request=(params:any):Promise<any>=>view.request({threadId:"t",...params});
+  const first=await request({op:"page"});
+  const sync={op:"sync",turnId:turn.id,revision:first.revision,periodic:true};
+  expect((await request(sync)).unchanged).toBe(true);
+  expect(full).toBe(1);
+  expect((await request({...sync,periodic:false})).unchanged).toBe(true);
+  expect(full).toBe(2);
+  rev="b";
+  current={...current,items:[...current.items,user("new")]};
+  const patch=await request(sync);
+  expect(patch.changes[0].item.id).toBe("new");
+  expect(full).toBe(3);
+  sync.revision=patch.revision;
+  expect((await request(sync)).unchanged).toBe(true);
+  expect(full).toBe(3);
+  (view as any).running.get("t").checked-=9000;
+  expect((await request(sync)).unchanged).toBe(true);
+  expect(full).toBe(4);
+  current={...current,status:"completed"};
+  expect((await request(sync)).data[0].status).toBe("completed");
+});
