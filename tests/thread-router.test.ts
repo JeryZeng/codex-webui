@@ -302,3 +302,57 @@ test("recent list adds older active turns from both writers without subscribing 
   expect(router.owns("t")).toBe(false);
   router.close();
 });
+
+test("history confirmation counts across pages and rechecks the shared owner before reverting", async () => {
+  const { router, state, calls } = fixture();
+  const target = {threadId:"t", turnId:"first"};
+  const changes:any[] = [];
+  let head = "second", queued = false;
+  state.handler = (method, params) => {
+    if (method === "thread/turns/list") {
+      expect(params.itemsView).toBe("notLoaded");
+      return params.cursor ? {data:[{id:"first"}]} : {data:[{id:head}], nextCursor:"more"};
+    }
+    if (method === "thread/queue/list") return {data:queued ? [{id:"queued"}] : []};
+    if (method === "thread/revert") { changes.push(params); return {}; }
+  };
+  try {
+    await router.request("thread/resume", resume);
+    const preview = await router.request("host/thread/revertPreview", target);
+    expect(preview).toEqual({lastTurnId:"second",count:2});
+    const confirm = () => router.request("host/thread/revert", {...target, ...preview, path:"ignored"});
+    head = "different";
+    await expect(confirm()).rejects.toThrow("Conversation changed");
+    head = "second";
+    queued = true;
+    await expect(confirm()).rejects.toThrow("queued");
+    queued = false;
+    state.busy = true;
+    await expect(confirm()).rejects.toThrow("current turn");
+    state.busy = false;
+    expect(calls).not.toContain("thread/revert");
+    const operation = confirm();
+    await expect(confirm()).rejects.toThrow("in progress");
+    await expect(router.request("turn/start",input)).rejects.toThrow("in progress");
+    await operation;
+    expect(changes).toEqual([{threadId:"t",beforeTurnId:"first"}]);
+  } finally { router.close(); }
+});
+
+test("branch only through a completed turn and never forward browser overrides", async () => {
+  const { router, state } = fixture();
+  const forks:any[] = [];
+  state.local = (method, params) => {
+    if (method === "thread/turns/list") return {data:[{id:"new",status:"inProgress"},{id:"old",status:"completed"}]};
+    if (method === "thread/fork") { forks.push(params); return {thread:{id:"branch"}}; }
+    throw new Error(method);
+  };
+  const fork = (turnId:string) => router.request("host/thread/forkAt", {threadId:"t", turnId, path:"other", config:{}});
+  try {
+    await expect(fork("missing")).rejects.toThrow("Conversation changed");
+    await expect(fork("new")).rejects.toThrow("current turn");
+    await expect(router.request("host/thread/revertPreview",{threadId:"t",turnId:"old"})).rejects.toThrow("current turn");
+    expect(await fork("old")).toEqual({thread:{id:"branch"}});
+    expect(forks).toEqual([{threadId:"t", lastTurnId:"old", excludeTurns:true}]);
+  } finally { router.close(); }
+});

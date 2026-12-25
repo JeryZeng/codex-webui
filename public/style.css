@@ -1238,3 +1238,22 @@ html.mobile-device.mobile-wide{--sidebar-w:clamp(210px,29vw,260px)}
   #scheduleDialog #scheduleForm :is(input:not([type=checkbox]),textarea,select){font-size:16px}
   #scheduleNew,#scheduleList button,#scheduleDialog button{min-height:40px}
 }
+
+/* Reserve the same row in both modes so hovering never shifts the transcript. */
+.user-message-meta,.message-actions,#editingMessage:not([hidden]){display:flex;align-items:center;gap:3px;color:var(--app-text-secondary)}
+.message-actions{opacity:0;pointer-events:none;transition:opacity .12s}
+.user-turn:hover .message-actions,.message-actions:has(:focus-visible,[aria-expanded=true]),.mobile-device .message-actions{opacity:1;pointer-events:auto}
+.message-actions button,#editingMessage button{display:grid;place-items:center;width:27px;height:27px;color:inherit;padding:0;border-radius:7px}
+.message-actions .icon-slot,#editingMessage .icon-slot,#messageActionsMenu .icon-slot{width:15px;height:15px}
+.message-actions button:hover,#messageActionsMenu button:hover,#editingMessage button:hover{background:var(--app-hover);color:var(--app-text)}
+.message-actions button[aria-disabled=true],#messageActionsMenu button[aria-disabled=true]{opacity:.45;cursor:default}
+.mobile-device .message-actions button{width:36px;height:36px}
+@media (any-pointer:coarse),(hover:none){
+  .message-actions{opacity:1;pointer-events:auto}
+  .message-actions button{width:36px;height:36px}
+}
+#messageActionsMenu{position:fixed;inset:auto;margin:0;padding:5px;max-width:calc(100vw - 16px);border:1px solid var(--app-border-default);background:var(--app-panel);box-shadow:var(--app-elevation-shadow);color:var(--app-text);border-radius:12px}
+#messageActionsMenu button{display:flex;align-items:center;width:100%;gap:10px;border-radius:7px;min-height:40px;padding:6px 10px;font-size:13px;text-align:start}
+#editingMessage:not([hidden]){gap:7px;font-size:13px;padding-inline:6px;grid-column:1/-1}
+#editingMessage button{margin-inline-start:auto}
+#historyDialog .permission-confirm-actions{margin-top:18px}

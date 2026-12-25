@@ -1,3 +1,4 @@
+import { historyAction } from "./thread-history";
 import { randomUUID } from "node:crypto";
 import { bridgeErrorCode, THREAD_ACTIVE_WRITER, THREAD_NOT_FOUND } from "./public/bridge-errors.js";
 import type { DaemonClient } from "./daemon-client";
@@ -28,7 +29,7 @@ type Route = {
 
 const readMethods = new Set(["thread/read", "thread/turns/list", "thread/queue/list"]);
 const routedMethods = new Set([
-  ...readMethods, "thread/queue/add", "thread/backgroundTerminals/list", "thread/name/set", "thread/compact/start",
+  ...readMethods, "thread/revert", "thread/queue/add", "thread/backgroundTerminals/list", "thread/name/set", "thread/compact/start",
   "thread/queue/delete", "thread/queue/start", "turn/start", "turn/interrupt", "turn/steer",
 ]);
 
@@ -331,7 +332,27 @@ export class ThreadRouter {
     finally { clearTimeout(timer); }
   }
 
+  private reverting = new Set<string>();
+
   request: Rpc = async (method, params) => {
+    const id = params.threadId;
+    if (this.reverting.has(id) && !readMethods.has(method))
+      throw new Error("History update in progress.");
+    if (["host/thread/revert", "host/thread/revertPreview", "host/thread/forkAt"].includes(method)) {
+      const revert = method === "host/thread/revert";
+      if (revert) this.reverting.add(id);
+      try {
+        const result = await historyAction(this.dispatch, method, params);
+        if (method !== "host/thread/revertPreview") this.recentPage = undefined;
+        return result;
+      } finally {
+        if (revert) this.reverting.delete(id);
+      }
+    }
+    return this.dispatch(method, params);
+  };
+
+  private dispatch: Rpc = async (method, params) => {
     const id = params.threadId;
     if (method === "thread/resume" && typeof id === "string" && id &&
         params.excludeTurns === true && Object.keys(params).every(k => k === "threadId" || k === "excludeTurns"))

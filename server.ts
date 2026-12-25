@@ -524,7 +524,7 @@ function createBackend(win: typeof windows) {
         } else result = await router.request(message.method, params);
         if (message.method === "thread/list" && Array.isArray(result.data)) {
           result.data = await sidebarProjects.group(result.data, resolve(codexSessionsRoot, ".."));
-        } else if (["thread/start", "thread/read", "host/thread/fork"].includes(message.method) && result.thread) {
+        } else if (["thread/start", "thread/read", "host/thread/fork", "host/thread/forkAt"].includes(message.method) && result.thread) {
           [result.thread] = await sidebarProjects.group([result.thread], resolve(codexSessionsRoot, ".."));
         }
         if (win) {

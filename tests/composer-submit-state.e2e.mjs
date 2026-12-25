@@ -258,7 +258,7 @@ try{
   await page.fill('#prompt','Describe this');
   await page.press('#prompt','Control+Enter');
   await page.waitForFunction(()=>document.querySelector('.user-images img')?.naturalWidth);
-  const photoTime = page.locator('.user-message:has(img) + time');
+  const photoTime = page.locator('.user-turn:has(.user-message img) .user-message-time');
   assert.match(await photoTime.textContent(), /^\d\d:\d\d$/);
   const content=[photo,{type:'text',text:'Describe this'}];
   assert.deepEqual(await page.evaluate(()=>window.__composerRpcCalls.findLast(call=>call.method==='turn/start').params.input),content);

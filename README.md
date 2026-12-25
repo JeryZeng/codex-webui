@@ -84,6 +84,10 @@ The default bind address is localhost. Use the folder button in the composer or 
 
 To create a project folder, open its parent and select **New folder** next to **Go**. Enter a name and press Enter or click **Create**. The picker selects the new folder automatically. Click **Use this folder** to switch projects.
 
+Hover over your message or focus its controls with the keyboard. Touchscreens always show the controls. On the first message of a turn, use the pencil to edit text and images. Cancel to restore your draft. Sending an edit requires confirmation and replaces that turn and all later turns.
+
+Choose **… → Branch from here** to keep the conversation through that turn’s reply in a new chat. **… → Revert to before this message** removes the selected turn and all later turns after confirmation and adds the original message to your draft. **File changes remain in place.** Finish running tasks and clear the queue before editing or reverting. Messages inserted during a turn share its history.
+
 Open **ⓘ → Scheduled** to view cloud tasks, status, and next runs for the account signed in to the selected environment. You can create, edit, pause, and resume tasks. Editing instructions preserves the existing schedule unless you select **Change schedule**. New schedules support one-time, daily, weekday, weekly, and monthly runs and default to the browser's time zone.
 
 This uses the Codex CLI's `codex_apps` automation tools and works without the desktop client. Environments sharing an account may show the same tasks. New tasks run in a new cloud chat without access to local files or the current conversation. Anyone with access to this WebUI can view and change these tasks.

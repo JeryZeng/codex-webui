@@ -124,6 +124,15 @@ export function composerDrafts(input, refresh, warn, images = []) {
       return;
     }
   }
+  // Keep the persisted draft intact while editing an earlier turn.
+  function preview(content) {
+    generation++;
+    key = null;
+    savedImages = [];
+    input.value = content.text;
+    images.splice(0, images.length, ...content.images);
+    refresh();
+  }
   function save() { write(key,input.value,images.slice()); }
   function submitting() {
     const draft = { key, value:input.value, images:images.slice() };
@@ -156,5 +165,5 @@ export function composerDrafts(input, refresh, warn, images = []) {
       },
     };
   }
-  return {open,save,append,submitting,flush:() => Promise.all(writes),remove:id=>write('thread:' + id, '', [], true)};
+  return {open,preview,save,append,submitting,flush:() => Promise.all(writes),remove:id=>write('thread:' + id, '', [], true)};
 }
