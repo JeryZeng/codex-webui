@@ -505,6 +505,15 @@ function createBackend(win: typeof windows) {
         if (message.method === "host/automation/read" || message.method === "host/automation/pause")
           return {type:"rpc/result", id, result:await automations.handle(message.method,params)};
         if (message.method === "host/mcp/status") return { type: "rpc/result", id, result: await mcpStatus() };
+        if (message.method === "host/threads/recent") {
+          const page = await router.recent();
+          const data = page.data.map((thread: any) => ({
+            id: thread.id, name: (thread.name || thread.preview || "").slice(0, 240),
+            cwd: win && thread.cwd ? windowsDisplayPath(thread.cwd) : thread.cwd,
+            recencyAt: thread.recencyAt ?? thread.updatedAt, status: thread.sidebarStatus ?? thread.status,
+          }));
+          return { type: "rpc/result", id, result: { data, nextCursor: page.nextCursor } };
+        }
         let result;
         if (message.method === "host/thread/live") result = await readLiveThread(params.threadId);
         else if (message.method === "host/thread/fork") {

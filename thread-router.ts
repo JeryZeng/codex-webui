@@ -58,6 +58,50 @@ export class ThreadRouter {
 
   owns(id: string) { return this.routes.has(id); }
 
+  // The recency index alone misses long-running tasks. Enumerate loaded IDs
+  // without resuming any thread, then ask for metadata only for missing IDs.
+  private recentPage?: { until: number; value: Promise<any> };
+  recent() {
+    if (this.recentPage && this.recentPage.until > Date.now()) return this.recentPage.value;
+    const value = this.readRecent();
+    this.recentPage = { until: Date.now() + 3000, value };
+    value.catch(() => { if (this.recentPage?.value === value) this.recentPage = undefined; });
+    return value;
+  }
+
+  private async readRecent() {
+    const loaded = async (request: Rpc) => {
+      const ids: string[] = [];
+      let cursor;
+      do {
+        const page = await request("thread/loaded/list", { limit: 100, cursor });
+        ids.push(...page.data);
+        cursor = page.nextCursor;
+      } while (cursor);
+      return ids;
+    };
+    const params = { limit: 50, sortKey: "recency_at", sortDirection: "desc", useStateDbOnly: true };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const optional = Promise.race([
+      loaded((method, args) => this.daemon.request(method, args)).catch(() => []),
+      new Promise<string[]>(resolve => { timer = setTimeout(() => resolve([]), 900); }),
+    ]).finally(() => clearTimeout(timer));
+    const [page, local, shared] = await Promise.all([
+      this.request("thread/list", params), loaded(this.local).catch(() => []), optional,
+    ]);
+    const missing = new Set([...local, ...shared, ...this.routes.keys()]);
+    for (const thread of page.data) missing.delete(thread.id);
+    const ids = [...missing], extra = [];
+    for (let i = 0; i < ids.length; i += 100) {
+      const more = await this.request("thread/list", {
+        ...params, includedThreadIds: ids.slice(i, i + 100), limit: 100,
+      });
+      for (const thread of more.data)
+        if ((thread.sidebarStatus ?? thread.status)?.type === "active") extra.push(thread);
+    }
+    return { data: [...page.data, ...extra], nextCursor: page.nextCursor };
+  }
+
   // Read the writer's full in-memory turn, including tools that have not yet
   // been flushed to the rollout. This must never resume or subscribe a thread.
   async activeSnapshot(threadId: string) {

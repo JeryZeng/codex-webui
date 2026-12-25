@@ -45,6 +45,11 @@ export function composerDrafts(input, refresh, warn, images = []) {
   const prefix = scopedKey('codex-webui-draft:'), marker = '\u001ecodex-images:';
   let key, generation = 0, warned = false, savedImages = [];
   const edits = new Map();
+  const writes = new Set();
+  function track(write) {
+    const pending = write.catch(storageError).finally(() => writes.delete(pending));
+    writes.add(pending);
+  }
   function storageError() {
     if (!warned) warn();
     warned = true;
@@ -61,10 +66,10 @@ export function composerDrafts(input, refresh, warn, images = []) {
     const value = parts.length || text.startsWith(marker) ? marker + text : text;
     try {
       if (force || id !== key || parts.length !== savedImages.length || parts.some((p,i)=>p !== savedImages[i])) {
-        photos(id,parts).catch(storageError);
+        track(photos(id,parts));
         if (id === key) savedImages = parts.slice();
       }
-      if (native) native.postMessage({key:id, value}).catch(storageError);
+      if (native) track(native.postMessage({key:id, value}));
       else if (value) localStorage.setItem(prefix + id, value);
       else localStorage.removeItem(prefix + id);
     } catch { storageError(); }
@@ -151,5 +156,5 @@ export function composerDrafts(input, refresh, warn, images = []) {
       },
     };
   }
-  return {open,save,append,submitting,remove:id=>write('thread:' + id, '', [], true)};
+  return {open,save,append,submitting,flush:() => Promise.all(writes),remove:id=>write('thread:' + id, '', [], true)};
 }

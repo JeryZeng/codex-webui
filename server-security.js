@@ -13,6 +13,7 @@ const BROWSER_RPC_METHODS = new Set([
   "thread/resume",
   "thread/turns/list",
   "host/thread/live",
+  "host/threads/recent",
   "host/thread/fork",
   "host/mcp/status",
   "host/automation/read",

@@ -1,4 +1,5 @@
 import { automationCards } from './automation-cards.js';
+import { installRecentChats } from './recent-chats.js';
 import { runtime, windows, endpoint, preferences, pushThread, pushRoute, installRuntimeMenu, restoreRuntime, switchRuntime } from './runtime.js';
 const apiFetch = (path,init) => fetch(endpoint(path),init);
 import { commandSuggestions, submittedCommand, collaborationSettings, agentPath, loadAgentThreads } from './slash-commands.js';
@@ -52,6 +53,7 @@ const autocompleteState={match:null,items:[],selected:0,requestId:0,message:''};
 const ACTIVE_THREAD_STORAGE_KEY='codex-webui-active-thread';
 const SIDEBAR_PROJECT_EXPANSION_KEY='codex-webui-sidebar-project-expansion';
 const sidebarActiveTurns=new Map();
+let recentChats;
 const sidebarProjectExpansion=(()=>{try{return JSON.parse(preferences.getItem(SIDEBAR_PROJECT_EXPANSION_KEY)||'{}')}catch{return{}}})();
 const ACTIVE_THREAD_SYNC_ACTIVE_MS=800,ACTIVE_THREAD_SYNC_IDLE_MS=2400,THREAD_LIST_POLL_MS=3000;
 let activeThreadSyncTimer=null,activeThreadSyncGeneration=0,activeThreadSyncPromise=null,activeThreadSyncPromiseGeneration=-1,activeThreadSyncSignature='',threadListTimer=null,threadListInFlight=false,threadListSignature='';
@@ -582,6 +584,19 @@ function rememberActiveThread(id) {
   native?.postMessage({key:lastThreadKey,value:id || ''}).catch(()=>{});
 }
 async function restoreLastThread() {
+  // A recent-chat click targets this document only. Never let an older
+  // native last-opened value win the race after switching environments.
+  const destination = history.state;
+  if (destination?.target === runtime && typeof destination.recentThread === 'string') {
+    history.replaceState(null,'');
+    const opened = await openThread(destination.recentThread,null,'recent');
+    if (!opened && !state.active) {
+      showEmpty();
+      setMobileSidebarOpen(true);
+      toast(t('Could not open this conversation'));
+    }
+    return opened;
+  }
   const generation = activeThreadSyncGeneration;
   const native = window.webkit?.messageHandlers?.codexDrafts;
   let id = preferences.getItem(ACTIVE_THREAD_STORAGE_KEY);
@@ -689,7 +704,7 @@ function updateSidebarThreadActivity(method,params){
   if(!status)return;
   const index=state.threads.findIndex(item=>item.id===threadId);
   if(index>=0)state.threads[index]={...state.threads[index],status,sidebarStatus:undefined};
-  syncThreadWorkingRow(document.querySelector(`.thread-item[data-id="${CSS.escape(threadId)}"]`),status);
+  syncThreadWorkingRow(document.querySelector(`#threadList .thread-item[data-id="${CSS.escape(threadId)}"]`),status);
   threadListSignature='';
 }
 // Replacing a pressed row can lose the click or send a tap to the new row
@@ -725,6 +740,7 @@ function setProjectExpanded(section, expanded) {
   threads.classList.toggle('expanded',expanded);
 }
 function syncSidebarSelection(reveal=false) {
+  recentChats?.render();
   for(const row of document.querySelectorAll('#threadList .thread-item')){
     const selected=row.dataset.id===state.active?.id;
     row.classList.toggle('active',selected);
@@ -755,7 +771,9 @@ function renderThreads(){
   const currentKey=currentSidebarProjectKey();
   if(currentKey)openedProjects.add(currentKey);
   list.innerHTML='';
-  for(const thread of state.threads){
+  const threadsToShow = state.active && !state.active.sideTask && !state.threads.some(item=>item.id===state.active.id)
+    ? [...state.threads,state.active] : state.threads;
+  for(const thread of threadsToShow){
     const key=sidebarProjectKey(thread);
     const group=groups.get(key)||{key,name:thread.sidebarProject?.name,threads:[],recency:0};
     group.root ||= thread.sidebarProject?.root;
@@ -1137,6 +1155,7 @@ async function openThread(id,fallbackSummary=null,source='user'){
     }
     rememberActiveThread(thread.id);
     renderHeader();
+    if(!state.threads.some(item=>item.id===id))renderThreads();
     if(!provisional)syncSidebarSelection(true);
     paintReadHistory(thread,root);
     renderPendingRequests();
@@ -2919,6 +2938,8 @@ function boot(){
   const savedProject=preferences.getItem('codex-webui-project');
   const config=JSON.parse(decodeURIComponent(document.querySelector('meta[name="webui-config"]').content));
   state.config=config;
+  recentChats=installRecentChats({state,t,titleOf,formatAge,openThread,
+    flushDrafts:()=>drafts.flush(),showProject:()=>{renderThreads();syncSidebarSelection(true)}});
   if(config.remoteError)toast(config.remoteError,10000);
   if(!preferences.getItem('codex-webui-permission-mode') && config.defaults?.permissionMode==='full-access' && state.permissionVisibility.fullAccess){
     state.permissionMode='full-access';

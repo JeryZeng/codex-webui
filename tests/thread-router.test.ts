@@ -278,3 +278,27 @@ test("live snapshots read the active writer without attaching or taking notifica
     expect((await router.activeSnapshot("t")).id).toBe("local");
   } finally { router.close(); }
 });
+
+test("recent list adds older active turns from both writers without subscribing or repeating threads", async () => {
+  const {router,state,calls} = fixture();
+  const thread = (id:string,type:string) => ({id,status:{type}});
+  state.local = (method,params) => {
+    if (method === "thread/loaded/list") return params.cursor ? {data:["local"]} : {data:["new"],nextCursor:"older"};
+    if (method === "thread/list") {
+      if (!params.includedThreadIds) return {data:[thread("new","active")],nextCursor:"next"};
+      expect(params.includedThreadIds.sort()).toEqual(["idle","local","t"]);
+      return {data:[thread("local","active"),thread("t","notLoaded"),thread("idle","idle")]};
+    }
+    throw new Error("Unexpected write");
+  };
+  state.handler = method => method === "thread/loaded/list" ? {data:["t","idle"]} :
+    {data:[{id:"t",status:{type:"active",activeFlags:["waitingOnApproval"]}}]};
+  const [first,second] = await Promise.all([router.recent(),router.recent()]);
+  expect(first).toBe(second);
+  expect(first.data.map((t:any)=>t.id)).toEqual(["new","local","t"]);
+  expect(first.data[2].sidebarStatus.activeFlags).toEqual(["waitingOnApproval"]);
+  expect(first.nextCursor).toBe("next");
+  expect(calls).toEqual(["thread/loaded/list","thread/list"]);
+  expect(router.owns("t")).toBe(false);
+  router.close();
+});

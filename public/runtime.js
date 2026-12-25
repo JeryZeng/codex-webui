@@ -9,6 +9,15 @@ export const windows = runtime === 'windows';
 export const isolated = !!runtime && runtime !== 'wsl';
 let remotes = config?.remotes || [];
 const remote = id => remotes.flatMap(server=>server.environments).find(env=>env.id===id);
+export function chatEnvironments() {
+  const groups = [{id:'wsl',label:'WSL'}];
+  if (config?.hasWindows) groups.push({id:'windows',label:'Windows'});
+  for (const server of remotes) for (const env of server.environments) {
+    const parts = new Set([server.name, env.name, env.docker ? 'Docker' : 'SSH']);
+    groups.push({id:env.id,label:[...parts].join(' · ')});
+  }
+  return groups;
+}
 const available = id => id === 'wsl' || (id === 'windows' && config.hasWindows !== false) || !!remote(id);
 const selectionKey = 'thread:@runtime';
 const nativeStore = () => window.webkit?.messageHandlers?.codexDrafts;
@@ -45,7 +54,7 @@ export function pushRoute(id) {
 }
 
 let switching = false;
-export async function switchRuntime(next) {
+export async function switchRuntime(next, threadId) {
   if (!runtime || !available(next) || next === runtime || switching) return;
   switching = true;
   localStorage.setItem(selectionKey, next);
@@ -53,7 +62,7 @@ export async function switchRuntime(next) {
   // A same-page reload stays in the existing root WKWebView. The new page
   // starts with fresh sockets, approval state, queue and pending RPC IDs.
   window.webkit?.messageHandlers?.mobile?.postMessage({kind:'offline'});
-  history.replaceState(null, '', location.pathname + '?runtime=' + next);
+  history.replaceState(threadId ? {recentThread:threadId, target:next} : null, '', location.pathname + '?runtime=' + next);
   location.reload();
 }
 
@@ -83,6 +92,7 @@ export function installRuntimeMenu(button, menu) {
   menu.append(dynamic,manage);
   function render(servers) {
     remotes = servers;
+    window.dispatchEvent(new Event('webui-environments'));
     if (!available(runtime)) { void switchRuntime('wsl'); return; }
     const current = remote(runtime);
     badge.textContent = current?.name || (windows ? 'Win' : 'WSL');
