@@ -586,7 +586,7 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
           const writer = clients.get(client);
           writer?.flush();
           const remote = direct && {...daemon.traffic, skippedSnapshots:historyView.skippedSnapshots,
-            sharedSnapshots:historyView.sharedSnapshots,outputHits:historyView.outputHits};
+            sharedSnapshots:historyView.sharedSnapshots,turnHits:historyView.turnHits,outputHits:historyView.outputHits};
           return {type:"rpc/result",id,result:{...writer?.stats,remote}};
         }
         if (message.method === "host/traffic") throw Error("WebSocket required");
@@ -629,7 +629,11 @@ function createBackend(win: typeof windows, direct?:NativeTarget) {
           if (typeof params.threadId !== "string" || !params.threadId) throw new Error("Invalid thread id");
           const { thread } = await router.request("thread/fork", { threadId: params.threadId });
           result = { thread };
-        } else result = await router.request(message.method, params);
+        } else {
+          result = await router.request(message.method, params);
+          if (["host/thread/revert","thread/delete","thread/compact/start"].includes(message.method))
+            historyView.invalidate(params.threadId);
+        }
         if (message.method === "thread/list" && Array.isArray(result.data)) {
           result.data = await sidebarProjects.group(result.data, resolve(codexSessionsRoot, ".."));
         } else if (["thread/start", "thread/read", "host/thread/fork", "host/thread/forkAt"].includes(message.method) && result.thread) {

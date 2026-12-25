@@ -196,7 +196,8 @@ export class ThreadRouter {
     if (!route) {
       // The direct connection is also our only source of account and list updates.
       if (this.direct && (/^(account|project)\//.test(method) ||
-          ["thread/name/updated","thread/status/changed","thread/project/updated"].includes(method)))
+          ["thread/name/updated","thread/status/changed","thread/project/updated",
+           "thread/closed","thread/deleted","thread/reverted","thread/compacted"].includes(method)))
         this.emit(message, false);
       // External work has no WebUI owner. Relay only sidebar hints from
       // events the native connection already receives, without joining it.

@@ -198,7 +198,9 @@ WebUI keeps status, completion and approval events across the current environmen
 
 Expanding a turn shows command summaries. Expand an individual command to load its output. Collapsing a running command stops its output stream to that page. WebUI caches finished commands in memory per environment for up to two minutes, with limits of 256 entries, 8 MiB total and 2 MiB per entry. Refresh existing tabs once to enable this behavior.
 
-Remote environments use live events. While the current turn is streaming or its persisted revision is unchanged, WebUI can skip repeat downloads for 30 seconds after a full check. Reconnects, foregrounding and completion trigger immediate sync. Clients can share recent history after a revision check. Native Codex calls can still return full turns over SSH. No additional remote process is needed.
+Remote environments use live events. While the current turn is streaming or its persisted revision is unchanged, WebUI can skip repeat downloads for 30 seconds after a full check. Reconnects, foregrounding and completion trigger immediate sync.
+
+WebUI caches up to 512 completed turns (24 MiB) in gateway memory per remote environment. Entries expire ten minutes after the full read, with least recently used entries evicted first under pressure. The separate 8 MiB cache above handles command output. Devices share completed turns after a remote header check. When only the latest turn is running and older turns are cached, only that turn needs a full download. Expanding uncached details normally fetches one turn. Reverts, compaction, deletion and disconnects invalidate affected entries. If the order changes during a partial read, WebUI reloads the page. This uses native Codex APIs and needs no additional remote service.
 
 **Settings → General → Data usage** shows chat WebSocket downloads before and after compaction and compression. The percentage excludes savings from avoided requests. Remote Codex RPC totals cover all clients of that environment before SSH framing. Both figures exclude network overhead, separate terminal connections and WebRTC audio.
 

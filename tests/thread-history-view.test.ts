@@ -1,4 +1,5 @@
 import { test, expect } from "bun:test";
+import { CompletedTurnCache } from "../completed-turn-cache";
 import { HistoryView, historyTurn } from "../thread-history-view";
 import { applyHistoryUpdate, historyCache } from "../public/history-view.js";
 
@@ -206,4 +207,120 @@ test("remote clients reuse a compact completed page only after checking its revi
   rev="one";
   await request("page");
   expect(full).toBe(3);
+});
+
+function remoteHistory() {
+  const full:{cursor:string|null;limit:number}[]=[];
+  const state={
+    turns:Array.from({length:8},(_,i)=>({...structuredClone(turn),id:"t"+i,completedAt:100-i})),
+    revision:"first",beforeFull:undefined as (()=>void)|undefined,
+  };
+  state.turns[0].status="inProgress";
+  const view=new HistoryView(async(method,{cursor,limit,itemsView})=>{
+    if(method!=="thread/turns/list")throw Error("unexpected read");
+    const start=cursor ? Number(cursor.slice(1)) : 0;
+    if(itemsView==="full"){
+      full.push({cursor,limit});
+      state.beforeFull?.();
+    }
+    const data=structuredClone(state.turns.slice(start,start+limit));
+    if(itemsView==="notLoaded")for(const t of data)t.items=[];
+    return {data,nextCursor:start+limit<state.turns.length?"c"+(start+limit):null,
+      itemsRevision:itemsView==="notLoaded"?state.revision:null};
+  },true);
+  const request=(op:string,params={}):Promise<any>=>view.request({threadId:"chat",op,lazyCommands:true,...params});
+  return {view,request,full,state};
+}
+
+test("an active page shares completed turns and refreshes only the latest turn across devices",async()=>{
+  const {view,state,request,full}=remoteHistory();
+  const first=await request("page");
+  state.revision="stream-advanced";
+  state.turns[0].items.push(user("follow-up"));
+  const detail=await request("detail",{turnId:"t2"});
+  expect(detail.turn.items.map((i:any)=>i.id)).toEqual(turn.items.map(i=>i.id));
+  expect(JSON.stringify(detail)).not.toContain("private log");
+  expect(full).toHaveLength(1);
+  const second=await request("page");
+  expect(second.data[0].items.at(-1).id).toBe("follow-up");
+  expect(second.data.slice(1)).toEqual(first.data.slice(1));
+  expect(second.nextCursor).toBe("c5");
+  expect(view.turnHits).toBe(5);
+  state.turns[0].status="completed";
+  state.revision="finished";
+  const done=await request("sync",{active:true,turnId:"t0",revision:second.revision,periodic:false});
+  expect(done.stamp).toBeTruthy();
+  expect(done.data[0].status).toBe("completed");
+  expect(full.map(p=>p.limit)).toEqual([5,1,1]);
+  expect((await request("page")).data).toEqual(done.data);
+  expect(full).toHaveLength(3);
+});
+
+test("older pages rebind command cursors, uncached logs and legacy details fetch one turn",async()=>{
+  const {state,request,full}=remoteHistory();
+  await request("page",{cursor:"c5"});
+  const detail=await request("detail",{turnId:"t6",cursor:"c4"});
+  expect(detail.turn.items[2].deferredOutput.cursor).toBe("c4");
+  expect(full).toHaveLength(1);
+  const legacy=await request("detail",{turnId:"t6",cursor:"c5",lazyCommands:false});
+  expect(legacy.turn.items[2]).toEqual(command);
+  expect(full.at(-1)).toEqual({cursor:"c6",limit:1});
+  const output=await request("output",{turnId:"t3",itemId:"cmd"});
+  expect(output.item).toEqual(command);
+  expect(full.at(-1)).toEqual({cursor:"c3",limit:1});
+  state.turns.splice(6,1);
+  await expect(request("detail",{turnId:"t6",cursor:"c5"})).rejects.toThrow("changed");
+});
+
+test("changed headers, thread mutations and reconnects discard finished projections",async()=>{
+  const {view,request,state,full}=remoteHistory();
+  await request("page");
+  state.turns[1].completedAt+=10;
+  state.turns[1].items.push(answer("replacement"));
+  const detail=()=>request("detail",{turnId:"t1"});
+  expect((await detail()).turn.items.at(-1).id).toBe("replacement");
+  expect(full).toHaveLength(2);
+  for(const method of ["thread/compacted","thread/reverted","thread/closed","thread/deleted"]){
+    const count=full.length;
+    view.event(method,{threadId:"chat"});
+    await detail();
+    await detail();
+    expect(full.length).toBe(count+1);
+  }
+  view.reset();
+  await detail();
+  expect(full).toHaveLength(7);
+});
+
+test("a concurrent insertion cannot mix a fresh prefix with the old page",async()=>{
+  const {state,request,full}=remoteHistory();
+  await request("page");
+  state.beforeFull=()=>{
+    state.beforeFull=undefined;
+    state.turns.unshift({...structuredClone(state.turns[0]),id:"new"});
+    state.revision="changed";
+  };
+  const current=await request("page");
+  expect(current.data.map((t:any)=>t.id)).toEqual(["new","t0","t1","t2","t3"]);
+  expect(current.nextCursor).toBe("c5");
+  expect(full.map(p=>p.limit)).toEqual([5,1,5]);
+});
+
+test("completed entries are isolated, LRU bounded and expire independently of reads",()=>{
+  const sample={id:"a",items:[],status:"completed"};
+  const heads={data:[sample,{...sample,id:"b"},{...sample,id:"c"}],itemsRevision:"one"};
+  const cache=new CompletedTurnCache(2*Buffer.byteLength(JSON.stringify(sample)));
+  const put=(n:number)=>cache.put("chat",heads,n,heads.data[n]);
+  const get=(n:number)=>cache.get("chat",heads,n,null);
+  put(0);put(1);
+  expect(get(0)).toEqual(sample);
+  expect(cache.get("other",heads,0,null)).toBeUndefined();
+  put(2);
+  expect(get(1)).toBeUndefined();
+  expect(get(0)).toEqual(sample);
+  expect(get(2)).toEqual(heads.data[2]);
+  cache.clear();
+  const expired=new CompletedTurnCache(1024,0);
+  expired.put("chat",heads,0,sample);
+  expect(expired.get("chat",heads,0,null)).toBeUndefined();
 });

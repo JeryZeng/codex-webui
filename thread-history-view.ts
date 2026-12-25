@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { CompletedTurnCache } from "./completed-turn-cache";
 import { recordedAutomations } from "./public/automation-data.js";
 import { DEFAULT_TURN_PAGE_SIZE as limit } from "./public/ui-core.js";
 
@@ -54,10 +55,9 @@ export class HistoryView {
   private heads = new Map<string,{until:number,page:Promise<any>}>();
   private outputs = new Map<string,{json:string,bytes:number,until:number}>();
   private outputBytes = 0;
-  // Share one recently viewed remote page, with command output stripped.
-  // Validate the persisted revision before using it, even on a cache hit.
-  private recent?:{threadId:string;stamp:string;until:number;details:any[];data:any[]};
-  private recentExpiry?:ReturnType<typeof setTimeout>;
+  private completed=new CompletedTurnCache();
+  private generation=0;
+  turnHits=0;
   private expiry?:ReturnType<typeof setTimeout>;
 
   private expireOutputs() {
@@ -95,25 +95,31 @@ export class HistoryView {
   }
 
   reset() {
-    clearTimeout(this.recentExpiry);
+    this.generation++;
+    this.completed.clear();
     clearTimeout(this.expiry);
     this.expiry=undefined;
-    this.recent=undefined;
     this.heads.clear();
     this.outputs.clear();
     this.running.clear();
     this.bytes = this.outputBytes = 0;
   }
 
+  invalidate(id:string) {
+    if (!id) return;
+    this.generation++;
+    this.heads.delete(id);
+    this.remember(id,null,null);
+    this.completed.clear(id);
+    const prefix=JSON.stringify([id]).slice(0,-1)+",";
+    for (const key of this.outputs.keys()) if (key.startsWith(prefix)) this.dropOutput(key);
+  }
+
   event(method:string,p:any) {
     const id=p.threadId;
     if (!id) return;
     if (["thread/reverted","thread/compacted","thread/closed","thread/deleted"].includes(method)) {
-      this.heads.delete(id);
-      this.remember(id,null,null);
-      if(this.recent?.threadId===id)this.recent=undefined;
-      const prefix=JSON.stringify([id]).slice(0,-1)+",";
-      for (const key of this.outputs.keys()) if (key.startsWith(prefix)) this.dropOutput(key);
+      this.invalidate(id);
     }
     if (method==="item/completed" && p.turnId) this.saveOutput(id,p.turnId,p.item);
     if (method==="turn/started" || method==="turn/completed" || method==="thread/status/changed" ||
@@ -138,10 +144,11 @@ export class HistoryView {
   constructor(private read:Read, private remote=false) {}
 
   private async list(threadId:string, cursor:string|null, itemsView:string, size=limit) {
+    const generation=this.generation;
     const page = await this.read("thread/turns/list",{threadId,cursor,limit:size,sortDirection:"desc",itemsView});
     if (!Array.isArray(page.data) || (page.nextCursor && page.nextCursor === cursor))
       throw new Error("Invalid conversation page");
-    if (itemsView==="full") {
+    if (itemsView==="full" && generation===this.generation) {
       for (const turn of page.data) for (const item of turn.items||[]) this.saveOutput(threadId,turn.id,item);
     }
     return page;
@@ -160,6 +167,80 @@ export class HistoryView {
     this.running.set(threadId,{turn:JSON.parse(snapshot),revision,bytes,marker,lazy,checked:performance.now()});
     this.bytes += bytes;
     while (this.bytes > 24*1024*1024 || this.running.size > 16) remove(this.running.keys().next().value!);
+  }
+
+  // A page starts with the newest turn. Fetch only the uncached prefix,
+  // keeping the cursor for the whole page from the header response.
+  private async remotePage(threadId:string, cursor:string|null, heads:any) {
+    const generation=this.generation;
+    const tail:any[]=[];
+    let count=heads.data.length;
+    while (count>0) {
+      const turn=this.completed.get(threadId,heads,count-1,cursor);
+      if (!turn) break;
+      tail.unshift(turn);
+      count--;
+    }
+    const fresh=count ? await this.list(threadId,cursor,"full",tail.length ? count : limit) : null;
+    const prefix=fresh?.data ?? [];
+    if (generation!==this.generation) return null;
+    if (prefix.length!==count || prefix.some((t:any,i:number)=>
+        t.id!==heads.data[i].id || t.status!==heads.data[i].status)) {
+      // A new turn or completion raced the read. A whole page can stand on
+      // its own, but a partial page must not be joined to an obsolete tail.
+      return tail.length ? null : {...fresh,changed:true};
+    }
+    for (const [index,turn] of prefix.entries()) {
+      if (turn.status==="completed")
+        this.completed.put(threadId,heads,index,visibleTurn(turn,null,true));
+    }
+    if (tail.length) {
+      this.turnHits+=tail.length;
+      this.sharedSnapshots++;
+    }
+    return {data:prefix.concat(tail),nextCursor:heads.nextCursor};
+  }
+
+  // Resolve stale page cursors by ID using only headers. A cache miss (or
+  // an expired command log) needs just one full turn over the native API.
+  private async remoteDetail(threadId:string, turnId:string, cursor:string|null, lazy:boolean) {
+    const generation=this.generation;
+    let at=cursor;
+    let heads=await this.list(threadId,at,"notLoaded").catch(()=>null);
+    let index=heads?.data.findIndex((t:any)=>t.id===turnId) ?? -1;
+    if (cursor && index<0) {
+      at=null;
+      heads=await this.list(threadId,at,"notLoaded").catch(()=>null);
+      index=heads?.data.findIndex((t:any)=>t.id===turnId) ?? -1;
+    }
+    const seen=new Set<string>();
+    while (heads && index<0) {
+      if (!heads.nextCursor || seen.has(heads.nextCursor))
+        throw new Error("Conversation changed. Refresh and try again.");
+      at=heads.nextCursor;
+      seen.add(heads.nextCursor);
+      heads=await this.list(threadId,at,"notLoaded");
+      index=heads.data.findIndex((t:any)=>t.id===turnId);
+    }
+    if (heads && generation===this.generation) {
+      const hit=lazy && this.completed.get(threadId,heads,index,at);
+      if (hit) {
+        this.turnHits++;
+        this.sharedSnapshots++;
+        return {turn:hit};
+      }
+      const start=index===0 ? at : (await this.list(threadId,at,"notLoaded",index)).nextCursor;
+      if (!index || start) {
+        const turn=(await this.list(threadId,start,"full",1)).data[0];
+        if (turn?.id===turnId && generation===this.generation) {
+          if (turn.status==="completed") this.completed.put(threadId,heads,index,visibleTurn(turn,null,true));
+          return {turn:lazy ? visibleTurn(turn,at,true) : turn};
+        }
+      }
+    }
+    // Older backends may not support header-only reads or a moved cursor.
+    const {turn}=await this.detail(threadId,turnId,cursor);
+    return {turn:lazy ? visibleTurn(turn,cursor,true) : turn};
   }
 
   private async detail(threadId:string, turnId:string, cursor:string|null) {
@@ -198,22 +279,17 @@ export class HistoryView {
         return {item:JSON.parse(hit.json)};
       }
       if (hit) this.dropOutput(key);
-      const live = cursor ? null : await this.read("host/thread/live",{threadId}).catch(()=>null);
+      const live = this.remote || cursor ? null : await this.read("host/thread/live",{threadId}).catch(()=>null);
       const last = this.remote && running && !cursor ? (await this.list(threadId,null,"full",1)).data[0] : live?.turn;
-      const turn = last?.id===turnId ? last : (await this.detail(threadId,turnId,cursor)).turn;
+      const turn = last?.id===turnId ? last : this.remote
+        ? (await this.remoteDetail(threadId,turnId,cursor,false)).turn
+        : (await this.detail(threadId,turnId,cursor)).turn;
       const item = turn.items.find((it:any)=>it.id===itemId && it.type==="commandExecution");
       if (!item) throw new Error("Command no longer available");
       return {item};
     }
     if (op==="detail" && validId(turnId)) {
-      const cached=this.recent;
-      if (lazyCommands && !cursor && cached && cached.threadId===threadId && cached.until>performance.now()) {
-        const hit=cached.details.find((item:any)=>item.id===turnId);
-        if (hit && settledStamp(await this.list(threadId,null,"notLoaded"))===cached.stamp && this.recent===cached) {
-          this.sharedSnapshots++;
-          return {turn:hit};
-        }
-      }
+      if (this.remote) return this.remoteDetail(threadId,turnId,cursor,!!lazyCommands);
       const {turn}=await this.detail(threadId,turnId,cursor);
       return {turn:lazyCommands ? visibleTurn(turn,cursor,true) : turn};
     }
@@ -269,26 +345,18 @@ export class HistoryView {
       marker=settledStamp(heads);
       if (marker && marker===stamp && !active && !revision)
         return {unchanged:true,stamp:marker,nextCursor:heads.nextCursor};
-      const cached=this.recent;
-      if (marker && lazyCommands && cached && cached.threadId===threadId && cached.stamp===marker &&
-          cached.until>performance.now() && !active && !revision) {
-        this.sharedSnapshots++;
-        return {data:cached.data,nextCursor:heads.nextCursor,stamp:marker,revision:null};
+    }
+    let page;
+    if (this.remote && lazyCommands) {
+      if (cursor) heads=await this.list(threadId,cursor,"notLoaded").catch(()=>null);
+      if (heads?.itemsRevision && heads.data.length) {
+        page=await this.remotePage(threadId,cursor,heads);
+        if (!page || page.changed) {marker=null;heads=null}
       }
     }
-    const page = await this.list(threadId,cursor,"full");
+    page ??= await this.list(threadId,cursor,"full");
     const data = page.data.map((turn:any)=>lazyCommands && turn.status==="inProgress"
       ? visibleTurn(turn,cursor,true) : historyTurn(turn,cursor));
-    if (this.remote && marker && lazyCommands && page.data.length===heads.data.length &&
-        page.data.every((t:any,i:number)=>t.status==="completed" && heads.data[i].id===t.id && heads.data[i].status===t.status)) {
-      const details=page.data.map((t:any)=>visibleTurn(t,null,true));
-      if (Buffer.byteLength(JSON.stringify([data,details]))<=4*1024*1024) {
-        clearTimeout(this.recentExpiry);
-        this.recent={threadId,stamp:marker,data,details,until:performance.now()+30000};
-        this.recentExpiry=setTimeout(()=>{this.recent=undefined},30000);
-        this.recentExpiry.unref();
-      }
-    }
     const latest = data[0];
     const next = latest?.status==="inProgress" ? fingerprint(latest) : null;
     if (!cursor) this.remember(threadId,latest,next,

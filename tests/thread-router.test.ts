@@ -414,3 +414,12 @@ test("external direct activity updates the sidebar without joining or notifying 
   expect(calls).toEqual([]);
   router.close();
 });
+
+test("direct cache invalidations reach the gateway even for detached conversations",()=>{
+  const {router,send,events,notifications}=fixture(true);
+  const invalidations=["thread/compacted","thread/reverted","thread/closed","thread/deleted"];
+  for(const method of invalidations)send(method,{});
+  expect(events).toEqual(invalidations);
+  expect(notifications).toEqual([]);
+  router.close();
+});
