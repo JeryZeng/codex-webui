@@ -10,7 +10,9 @@ try {
     const errors = [], writes = [];
     page.on('pageerror', error => errors.push(error.message));
     const image = {type:'image',url:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='};
-    const message = id => ({id:'u'+id,type:'userMessage',content:[image,{type:'text',text:'message '+id}]});
+    const message = id => ({id:'u'+id,type:'userMessage',content:[image,{type:'text',text:id === 'one'
+      ? '<realtime_delegation><input>message one</input><transcript_delta>assistant: private context</transcript_delta></realtime_delegation>'
+      : 'message '+id}]});
     const turn = id => ({id, status:'completed',startedAt:1700000000,items:[
       message(id),{id:'a'+id,type:'agentMessage',text:'reply'},message('steer'+id),
     ]});
@@ -43,6 +45,7 @@ try {
     await page.evaluate(()=>window.__codexWebuiDebug.openThread('history'));
     const prompt = page.locator('#prompt'), bubble = page.locator('.user-turn').first();
     const bar = bubble.locator('.message-actions');
+    assert.equal(await bubble.locator('.user-message').textContent(),'message one');
     await page.mouse.move(0,0);
     await page.waitForFunction(value => getComputedStyle(document.querySelector('.message-actions')).opacity === value, touch ? '1' : '0');
     assert.equal(await bubble.locator('time').isVisible(),true);

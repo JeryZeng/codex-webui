@@ -60,6 +60,12 @@ try {
   await page.waitForSelector('#voiceReply:visible');
   assert.equal(await page.textContent('#voiceUser'),'开始检查');
   assert.equal(await page.innerHTML('#voiceReply'),'&lt;b&gt;收到&lt;/b&gt;');
+  notify('item/completed',{threadId:'chat',turnId:'turn',item:{
+    id:'spoken',type:'userMessage',content:[{type:'text',text:
+      '<realtime_delegation>\n<input>开始检查</input>\n<transcript_delta>assistant: 附加上下文</transcript_delta>\n</realtime_delegation>'}],
+  }});
+  assert.equal(await page.textContent('#conversation .user-message'),'开始检查');
+  assert.equal(await page.inputValue('#prompt'),'unsent draft');
   await page.click('#voiceMute');
   await page.click('#voiceSound');
   assert.ok(await page.evaluate(() => !track.enabled && document.querySelector('#voiceAudio').muted));

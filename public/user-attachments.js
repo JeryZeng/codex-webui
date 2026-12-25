@@ -1,3 +1,4 @@
+import { decodeXML } from 'entities/decode';
 import { localImageUrl } from './rendering.js';
 
 const supported = /\.(?:avif|bmp|gif|jpe?g|png|webp)$/i;
@@ -48,12 +49,29 @@ export async function readImage(file, signal) {
   }
 }
 
+// Native voice handoffs store recent dialogue alongside the actual request.
+// Only unwrap a whole handoff, never markup quoted in ordinary text or code.
+export function voiceInputText(text, preview = false) {
+  const source = text.trim();
+  if (!source.startsWith('<realtime_delegation>')) return null;
+  const match = preview
+    ? /^<realtime_delegation>\s*<input>(.*?)(?:<\/input>|$)/s.exec(source)
+    : /^<realtime_delegation>\s*<input>(.*?)<\/input>\s*(?:<transcript_delta>.*<\/transcript_delta>\s*)?<\/realtime_delegation>$/s.exec(source);
+  return match ? decodeXML(match[1].trim()) : null;
+}
+
 // The live rollout uses snake_case, whereas the app-server API uses camelCase.
 // Queued local images can return as embedded image data after the server reads them.
 export function userInputParts(content = []) {
   const images = [], lines = [];
   for (const part of content) {
     if (part.type === 'text' && typeof part.text === 'string') {
+      const spoken = voiceInputText(part.text);
+      if (spoken !== null) {
+        // Speech is plain text, including anything resembling an upload marker.
+        lines.push(spoken);
+        continue;
+      }
       for (const line of part.text.split('\n')) {
         // Only recognize the exact upload markers emitted by older WebUI versions.
         const marker = /^Attached file: ("(?:[^"\\]|\\.)*")(?:[ \t]+(.*))?\r?$/.exec(line);

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { isImageFile, userInputParts } from '../public/user-attachments.js';
+import { isImageFile, userInputParts, voiceInputText } from '../public/user-attachments.js';
 import { agentMessageText, isImageReference, itemImageReferences, localDownloadUrl, localImageUrl, parseFileReference, renderAssistantMarkdown, renderItemImages } from "../public/rendering.js";
 
 describe("assistant Markdown and LaTeX rendering", () => {
@@ -175,4 +175,27 @@ test('chat photos survive live and historical input formats, including old WebUI
   expect(isImageFile({name:'photo.HEIC',type:''})).toBe(true);
   expect(isImageFile({name:'other',type:'image/jpeg'})).toBe(true);
   expect(isImageFile({name:'notes.txt',type:'text/plain'})).toBe(false);
+});
+
+test('voice handoffs display only spoken input and leave Codex context untouched', () => {
+  const request = 'Check A &amp; B\nthen show &lt;input&gt;';
+  const text = `<realtime_delegation>
+    <input>${request}</input>
+    <transcript_delta>assistant: Earlier answer
+user: Previous request
+assistant: Another answer</transcript_delta>
+</realtime_delegation>`;
+  const part = {type:'text',text};
+  const expected = 'Check A & B\nthen show <input>';
+  expect(userInputParts([part])).toEqual({images:[],text:expected});
+  expect(part.text).toBe(text);
+  expect(voiceInputText(text.slice(0,100), true)).toBe(expected);
+  expect(voiceInputText('<realtime_delegation><input>Check A', true)).toBe('Check A');
+  const marker = 'Attached file: "/tmp/attachment-123/a.png"';
+  expect(userInputParts([{type:'text',text:`<realtime_delegation><input>${marker}</input></realtime_delegation>`}]))
+    .toEqual({images:[],text:marker});
+  const code = ['```xml', text, '```'].join('\n');
+  for (const literal of [`Example: ${text}`, code, text.slice(0,100), '<input>Hello</input>']) {
+    expect(userInputParts([{type:'text',text:literal}]).text).toBe(literal);
+  }
 });

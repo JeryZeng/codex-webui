@@ -5,7 +5,7 @@ import { installRecentChats } from './recent-chats.js';
 import { runtime, windows, endpoint, preferences, pushThread, pushRoute, installRuntimeMenu, restoreRuntime, switchRuntime } from './runtime.js';
 const apiFetch = (path,init) => fetch(endpoint(path),init);
 import { commandSuggestions, submittedCommand, collaborationSettings, agentPath, loadAgentThreads } from './slash-commands.js';
-import { imageButton, isImageFile, maxImageBytes, readImage, userInputParts } from './user-attachments.js';
+import { imageButton, isImageFile, maxImageBytes, readImage, userInputParts, voiceInputText } from './user-attachments.js';
 import { completionSound } from './completion-sound.js';
 import { notificationText } from './notification-text.js';
 import { composerDrafts } from './composer-drafts.js';
@@ -617,7 +617,11 @@ function startNewTask(){
 }
 function useSelectedFolder(){if(!folderBrowse.selected)return;setWorkspace(folderBrowse.selected);$('#folderDialog').close();startNewTask()}
 function useProjectless(){setProjectless();$('#folderDialog').close();startNewTask()}
-function titleOf(t){return (t.name||agentPath(t)||t.agentNickname||t.preview||'Untitled task').replace(/\s+/g,' ').trim().slice(0,110)}
+function titleOf(thread) {
+  const title = thread.name || agentPath(thread) || thread.agentNickname || thread.preview || '';
+  // Recent conversations can contain just the first 240 characters.
+  return ((voiceInputText(title, true) ?? title) || 'Untitled task').replace(/\s+/g,' ').trim().slice(0,110);
+}
 function shortPath(path=''){if(windows)return path;const home=state.config.home;return home&&path.startsWith(home)?'~'+path.slice(home.length):path}
 function withSidebarProject(thread){
   if(!thread.projectId&&(thread.projectless||thread.workspaceKind==='projectless'))return {...thread,sidebarProject:undefined};
