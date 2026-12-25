@@ -7,7 +7,7 @@ import {launchOptions,root} from './browser-runtime.mjs';
 const engine=process.env.BROWSER==='webkit'?webkit:chromium;
 const browser=await engine.launch(launchOptions());
 try {
-  const page=await browser.newPage({viewport:{width:382,height:287},deviceScaleFactor:3,isMobile:true,hasTouch:true});
+  const page=await browser.newPage({viewport:{width:382,height:287},deviceScaleFactor:3,isMobile:true,hasTouch:true,timezoneId:'Asia/Shanghai'});
   page.setDefaultTimeout(5000);
   const errors=[],actions=[];
   page.on('pageerror',e=>errors.push(e.message));
@@ -18,10 +18,13 @@ try {
   const agent={id:'worker',parentThreadId:'old',agentNickname:'Worker',cwd:'/example',status:{type:'active'},
     source:{subAgent:{thread_spawn:{agent_path:'/root/worker'}}}};
   let agents=[];
+  let limits={primary:{windowDurationMins:10080,usedPercent:30,resetsAt:null}};
+  await page.route('**/api/account',route=>route.fulfill({json:{type:'chatgpt',initials:'T'}}));
   await page.routeWebSocket('**/ws',ws=>{
     ws.onMessage(raw=>{
       const {id,method,params}=JSON.parse(raw);
       const results={
+        'account/rateLimits/read':{rateLimitsByLimitId:{codex:limits}},
         'thread/list':{data:params?.ancestorThreadId==='old'?agents:[thread]},
         'thread/read':{thread:params?.threadId===agent.id?agent:{...thread,id:params?.threadId}},
         'thread/resume':{thread},
@@ -50,6 +53,22 @@ try {
   const fast=page.locator('#fastButton');
   const waitFast=enabled=>page.waitForSelector('#fastButton:enabled[aria-pressed="'+enabled+'"]');
   await waitFast(false);
+  await page.waitForSelector('#sidebarUsage:not([hidden])',{state:'attached'});
+  limits={
+    primary:{windowDurationMins:10080,usedPercent:18,resetsAt:Date.UTC(2026,11,31,17,2)/1000},
+    secondary:{windowDurationMins:300,usedPercent:40,resetsAt:Date.UTC(2026,11,25,3,5)/1000},
+  };
+  await prompt.fill('/status');
+  await choose('status');
+  await page.waitForFunction(()=>document.querySelector('#statusLimits')?.textContent.includes('2027-01-01 01:02'));
+  assert.match(await page.locator('#statusLimits').innerText(),/60%.*\n.*2026-12-25 11:05\s+.*82%.*\n.*2027-01-01 01:02/);
+  await page.tap('#commandClose');
+  limits={primary:{windowDurationMins:10080,usedPercent:57,resetsAt:null}};
+  await prompt.fill('/status');
+  await choose('status');
+  await page.waitForFunction(()=>document.querySelector('#statusLimits')?.textContent.includes('43%'));
+  assert.doesNotMatch(await page.locator('#statusLimits').innerText(),/1970|2027|2026|Resets|重置/);
+  await page.tap('#commandClose');
   await prompt.fill('draft');
   await fast.tap();
   await waitFast(true);

@@ -138,6 +138,7 @@ Object.assign(ZH_CN, {
   "5 hours": "5 小时",
   "Weekly": "每周",
   "{window}: {percent} remaining": "{window}：剩余 {percent}",
+  "Resets at {time}": "重置时间：{time}",
   "Keyboard shortcuts": "键盘快捷键",
   "Help": "帮助",
   "Open profile menu": "打开个人资料菜单",

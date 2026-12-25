@@ -186,18 +186,25 @@ function scheduleAccountUsageRefresh(){
 function renderAccountUsage(){
   const usage=$('#sidebarUsage');
   const windows=state.account?.type==='chatgpt'?[accountUsage?.primary,accountUsage?.secondary]:[];
-  let hasUsage=false;
+  const limits=[];
   for(const row of usage.children){
     const window=windows.find(item=>item?.windowDurationMins===Number(row.dataset.duration));
     row.hidden=!Number.isFinite(window?.usedPercent);
     if(row.hidden)continue;
-    hasUsage=true;
     const remaining=Math.max(0,Math.min(100,100-window.usedPercent));
     const value=new Intl.NumberFormat(document.documentElement.lang,{style:'percent',maximumFractionDigits:1}).format(remaining/100);
     row.querySelector('.sidebar-usage-value').textContent=value;
-    row.title=t('{window}: {percent} remaining',{window:t(row.dataset.label),percent:value});
+    const label=t('{window}: {percent} remaining',{window:t(row.dataset.label),percent:value});
+    // Codex reports reset times in Unix seconds. Use the device's local clock.
+    const resetAt=Number.isFinite(window.resetsAt)&&window.resetsAt>0 ? new Date(window.resetsAt*1000) : null;
+    const reset=resetAt&&Number.isFinite(resetAt.getTime())
+      ? t('Resets at {time}',{time:formatMessageTime(resetAt,new Date()).full.slice(0,-3)}) : '';
+    row.title=reset?label+'\n'+reset:label;
+    limits.push(row.title);
   }
-  usage.hidden=!hasUsage;
+  usage.hidden=!limits.length;
+  const status=$('#statusLimits');
+  if(status)status.textContent=limits.length?'\n\n'+limits.join('\n\n'):'';
 }
 function renderAccount(account){
   state.account=account;
@@ -1816,13 +1823,18 @@ async function runComposerCommand(item) {
       case 'diff': openReviewPanel(); break;
       case 'pwd': commandDialog(item.title,currentComposerCwd() || t('No project')); break;
       case 'status': {
-        const limits=[...$('#sidebarUsage').children].filter(row=>!row.hidden).map(row=>row.title);
-        commandDialog(item.title,[
+        const output=document.createDocumentFragment();
+        const limits=document.createElement('span');
+        limits.id='statusLimits';
+        output.append([
           threadId, currentComposerCwd(), modelDisplay(selectedModel())+' · '+$('#effortLabel').textContent,
           t(selectedPermission().label), state.planMode?t('Plan mode'):null,
           supportsFast(selectedModel())?t(state.fast?'Fast on':'Fast off'):null,
-          $('#contextUsage').dataset.tooltip, ...limits,
-        ].filter(Boolean).join('\n'));
+          $('#contextUsage').dataset.tooltip,
+        ].filter(Boolean).join('\n'),limits);
+        commandDialog(item.title,output);
+        renderAccountUsage();
+        void loadAccountUsage();
         break;
       }
       case 'copy': {
