@@ -20,7 +20,8 @@ try {
   let agents=[];
   let limits={primary:{windowDurationMins:10080,usedPercent:30,resetsAt:null}};
   let holdUsage=false, releaseUsage;
-  await page.route('**/api/account',route=>route.fulfill({json:{type:'chatgpt',initials:'T'}}));
+  let accountType='chatgpt';
+  await page.route('**/api/account*',route=>route.fulfill({json:{type:accountType,initials:'T'}}));
   await page.routeWebSocket('**/ws',ws=>{
     ws.onMessage(raw=>{
       const {id,method,params}=JSON.parse(raw);
@@ -120,9 +121,17 @@ try {
   assert.equal(await percentage(),'8');
   assert.match(await notifyUsage('codex',100),/\b0%/);
   assert.equal(await percentage(),'0');
+  // Docker can supply a weekly window even when account/read has no identity.
+  accountType='unknown';
+  limits={primary:{windowDurationMins:10080,usedPercent:95}};
+  await page.evaluate(()=>window.__codexWebuiDebug.notify('account/updated',{}));
+  await page.waitForFunction(()=>document.querySelector('#composerWeekly .weekly-label').textContent==='5%');
+  assert.equal(await weekly.isVisible(),true);
+  assert.match(await notifyUsage('codex',96),/4%/);
   limits={primary:{windowDurationMins:300,usedPercent:13}};
   await page.evaluate(()=>window.__codexWebuiDebug.notify('account/rateLimits/updated',{rateLimits:{limitId:'codex'}}));
   await weekly.waitFor({state:'hidden'});
+  accountType='chatgpt';
   await prompt.fill('draft');
   await fast.tap();
   await waitFast(true);

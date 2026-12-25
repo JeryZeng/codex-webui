@@ -175,13 +175,18 @@ async function loadAccount(refresh=false){
   renderAccountUsage();
   try{const response=await apiFetch(`/api/account${refresh?'?refresh=1':''}`,{cache:'no-store'}),account=await response.json();if(!response.ok)throw new Error(account.error||'Cannot load account');if(!accountRequestGate.isCurrent(requestId))return;renderAccount(account);loadAccountUsage()}catch{if(accountRequestGate.isCurrent(requestId))renderAccount({displayName:null,avatarUrl:null,planType:null,initials:'?'})}
 }
+// A remote Codex can report an unknown profile and still return real limits.
+// Keep profile and permission features gated separately from the quota read.
+function canReadAccountUsage(){
+  return state.account?.type==='chatgpt'||state.account?.type==='unknown';
+}
 async function loadAccountUsage(){
-  if(!state.connected||state.account?.type!=='chatgpt')return;
+  if(!state.connected||!canReadAccountUsage())return;
   clearTimeout(accountUsageRefreshTimer);
   const requestId=accountUsageRequestGate.next();
   try{
     const usage=await rpc('account/rateLimits/read');
-    if(!accountUsageRequestGate.isCurrent(requestId)||state.account?.type!=='chatgpt')return;
+    if(!accountUsageRequestGate.isCurrent(requestId)||!canReadAccountUsage())return;
     accountUsage=usage?.rateLimitsByLimitId?.codex??usage?.rateLimits;
     renderAccountUsage();
   }catch{/* Usage may be unavailable for this account or app-server version. */}
@@ -190,11 +195,11 @@ async function loadAccountUsage(){
 // Other clients can spend the same quota without emitting a local notification.
 function scheduleAccountUsageRefresh(delay=500){
   clearTimeout(accountUsageRefreshTimer);
-  if(!document.hidden&&state.connected&&state.account?.type==='chatgpt')
+  if(!document.hidden&&state.connected&&canReadAccountUsage())
     accountUsageRefreshTimer=setTimeout(loadAccountUsage,delay);
 }
 function updateAccountUsage(limits){
-  if(state.account?.type!=='chatgpt'||(limits?.limitId&&limits.limitId!=='codex'))return;
+  if(!canReadAccountUsage()||(limits?.limitId&&limits.limitId!=='codex'))return;
   const week=[limits?.primary,limits?.secondary].find(item=>item?.windowDurationMins===10080);
   if(!Number.isFinite(week?.usedPercent)){
     scheduleAccountUsageRefresh();
@@ -259,7 +264,7 @@ document.addEventListener('keydown',event=>{
 });
 function renderAccountUsage(){
   const usage=$('#sidebarUsage');
-  const windows=state.account?.type==='chatgpt'?[accountUsage?.primary,accountUsage?.secondary]:[];
+  const windows=canReadAccountUsage()?[accountUsage?.primary,accountUsage?.secondary]:[];
   const limits=[];
   for(const row of usage.children){
     const window=windows.find(item=>item?.windowDurationMins===Number(row.dataset.duration));
