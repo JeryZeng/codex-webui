@@ -1,3 +1,4 @@
+import { automationCards } from './automation-cards.js';
 import { runtime, windows, endpoint, preferences, pushThread, pushRoute, installRuntimeMenu, restoreRuntime, switchRuntime } from './runtime.js';
 const apiFetch = (path,init) => fetch(endpoint(path),init);
 import { commandSuggestions, submittedCommand, collaborationSettings, agentPath, loadAgentThreads } from './slash-commands.js';
@@ -12,7 +13,7 @@ import { messageQueue } from './message-queue.js';
 import { questionForm, asyncQuestions, parseQuestionReply, renderQuestionReply, formatQuestionReply } from "./question-form.js";
 import { attachPromptHighlight } from "./prompt-highlight.js";
 import { DEFAULT_TURN_PAGE_SIZE, applyComposerSuggestion, createLatestRequestGate, filterAppModels, formatMessageTime, getComposerAutocomplete, resolveComposerPlaceholder, selectModelState, workingHeading } from './ui-core.js';
-import { agentMessageText, localDownloadUrl, renderAssistantMarkdown, renderFileMarkdown, renderItemImages } from './rendering.js';
+import { agentMessageText, copyAssistantText, localDownloadUrl, renderAssistantMarkdown, renderFileMarkdown, renderItemImages } from './rendering.js';
 import { codexIcon, hydrateCodexIcons } from './codex-icons.js';
 import { codexInterfaceMark } from './codex-brand.js';
 import { createDomI18n, createI18n } from './i18n.js';
@@ -562,6 +563,7 @@ function setProjectless(){workspaceContextRequestGate.next();state.projectless=t
 function resetReviewState(){state.turnDiffs.clear();state.activeReview=null;reviewPatchState='undo';$('#reviewTab').hidden=true;if(!$('#reviewPanelContent').hidden)setSidePanelView('launcher','New tab');renderChanges()}
 const answeredQuestions = new Map();
 function clearConversationRuntime(){
+  taskCards.reset();
   answeredQuestions.clear();
   stopHistoryAnchor();
   clearHistoryControls();
@@ -1450,6 +1452,12 @@ function upsertCompaction(item,turnId,root,live){
   }
   return row;
 }
+const taskCards = automationCards(rpc,t,toast);
+function paintAssistant(body, text, turnId, cwd, extra=''){
+  const html=renderAssistantMarkdown(text,{cwd,activities:state.activityItems.get(turnId),t});
+  paintMessage(body,html+extra);
+  if(html.includes('data-automation-id'))taskCards.observe(body,turnId);
+}
 function upsertItem(item,turnId,root=$('#conversation'),live=true,steering){
   if(item.type==='reasoning'){
     const previous=state.activityItems.get(turnId)?.get(String(item.id));
@@ -1534,7 +1542,7 @@ function upsertItem(item,turnId,root=$('#conversation'),live=true,steering){
       body.append(card);
     }
     syncAsyncQuestions(turnId);
-  }else if(item.type==='agentMessage'){const timeline=ensureTurnTimeline(turnId,root),body=el.querySelector('.message-text'),text=agentMessageText(item,body.dataset.raw??''),cwd=imageCwd(item);placeAgentMessage(el,item,timeline);body.dataset.raw=text;paintMessage(body,renderAssistantMarkdown(text,{cwd})+renderItemImages(item,{cwd,className:'message-image-grid structured-message-images',excludeText:text}));syncTurnProgress(turnId)}
+  }else if(item.type==='agentMessage'){const timeline=ensureTurnTimeline(turnId,root),body=el.querySelector('.message-text'),text=agentMessageText(item,body.dataset.raw??''),cwd=imageCwd(item);placeAgentMessage(el,item,timeline);body.dataset.raw=text;paintAssistant(body,text,turnId,cwd,renderItemImages(item,{cwd,className:'message-image-grid structured-message-images',excludeText:text}));syncTurnProgress(turnId)}
   if(item.type==='imageGeneration'){const html=renderItemImages(item,{cwd:imageCwd(item),className:'generated-image-grid'});el.innerHTML=html||`<div class="generated-image-pending ${item.status==='inProgress'?'loading-shimmer':''}">${item.status==='failed'?'Image generation failed':'Generating image'}</div>`}
   if(item.type==='fileChange'){for(const ch of item.changes||[]){const path=ch.path||ch.filePath||'Changed file';state.changes.set(path,ch)}syncTurnReviewFromItems(turnId);renderChanges()}
   if(item.type==='collabAgentToolCall'||item.type==='subAgentActivity')updateSideTasks(item)
@@ -1764,7 +1772,7 @@ function onNotification(method,p){
   }
   else if(method==='item/started')upsertItem({...p.item,status:'inProgress'},p.turnId);
   else if(method==='item/completed'){const status=['failed','declined','interrupted','cancelled','canceled'].includes(p.item?.status)?p.item.status:'completed';upsertItem({...p.item,status},p.turnId)}
-  else if(method==='item/agentMessage/delta'){let el=state.items.get(p.itemId);if(!el){upsertItem({id:p.itemId,type:'agentMessage',text:''},p.turnId);el=state.items.get(p.itemId)}const body=el.querySelector('.message-text');body.dataset.raw=(body.dataset.raw||'')+p.delta;paintMessage(body,renderAssistantMarkdown(body.dataset.raw,{cwd:imageCwd()}));scrollBottom()}
+  else if(method==='item/agentMessage/delta'){let el=state.items.get(p.itemId);if(!el){upsertItem({id:p.itemId,type:'agentMessage',text:''},p.turnId);el=state.items.get(p.itemId)}const body=el.querySelector('.message-text');body.dataset.raw=(body.dataset.raw||'')+p.delta;paintAssistant(body,body.dataset.raw,p.turnId,imageCwd());scrollBottom()}
   else if(method==='item/reasoning/summaryPartAdded')upsertReasoningDelta(p,null);
   else if(method==='item/reasoning/summaryTextDelta')upsertReasoningDelta(p,'summary');
   else if(method==='item/reasoning/textDelta')upsertReasoningDelta(p,'content');
@@ -2058,8 +2066,10 @@ async function runComposerCommand(item) {
       case 'copy': {
         const last=[...document.querySelectorAll('#conversation .message-text[data-raw]')].reverse().find(node=>node.dataset.raw.trim());
         if(!last){toast(t('No reply to copy'));break}
-        try{await navigator.clipboard.writeText(last.dataset.raw);toast(t('Copied'))}
-        catch{commandDialog(item.title,last.dataset.raw)}
+        const turnId=last.closest('[data-turn-id]')?.dataset.turnId;
+        const text=copyAssistantText(last.dataset.raw,state.activityItems.get(turnId),t);
+        try{await navigator.clipboard.writeText(text);toast(t('Copied'))}
+        catch{commandDialog(item.title,text)}
         break;
       }
       case 'rename': {

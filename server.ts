@@ -1,3 +1,4 @@
+import { AutomationService } from "./automation-service";
 import { RemoteGateway } from "./remote-gateway";
 import { remoteNotifications, remoteTerminal, runAgent } from "./remote-agent";
 import { windowsRuntime, mountPath, drivePath, mountedFile, windowsDisplayPath } from "./windows-runtime";
@@ -198,6 +199,7 @@ function createBackend(win: typeof windows) {
   const pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
   const reviewDiffs = new ReviewDiffStore();
   const sidebarProjects = createSidebarProjects(request);
+  const automations = new AutomationService(request);
   const liveSessions = new LiveSessionStore();
   const requests = new PendingRequests();
   const threadNames = new Map<string, string>();
@@ -272,6 +274,7 @@ function createBackend(win: typeof windows) {
     child.on("close", (code, signal) => {
       connected = false;
       accountLoader.invalidate();
+      automations.reset();
       reviewDiffs.clear();
       requests.clear();
       activeTurns.clear();
@@ -359,6 +362,8 @@ function createBackend(win: typeof windows) {
       if (message.method === "serverRequest/resolved") source.resolve(p.requestId, p.threadId);
       if (message.method === "thread/closed") source.end(p.threadId);
       if (win && typeof p.thread?.cwd === "string") p.thread.cwd = windowsDisplayPath(p.thread.cwd);
+      if (message.method === "thread/started" && p.thread?.ephemeral) return;
+      if (message.method === "item/completed") automations.record(p.turnId,p.item);
       if (message.method === "thread/started") rememberPreview(threadNames, p.thread?.id, p.thread?.name);
       if (message.method === "thread/name/updated") rememberPreview(threadNames, p.threadId, p.threadName ?? p.name ?? "");
       if (message.method === "item/completed" && p.item?.type === "agentMessage") {
@@ -371,7 +376,7 @@ function createBackend(win: typeof windows) {
         } else rememberPreview(turnSummaries, p.turnId, p.item.text);
       }
       if (message.method === "project/changed" || message.method === "thread/project/updated") sidebarProjects.invalidate();
-      if (message.method === "account/updated") accountLoader.invalidate();
+      if (message.method === "account/updated") { accountLoader.invalidate(); automations.reset(); }
       if (message.method === "turn/diff/updated") reviewDiffs.record(message.params || {});
       if (message.method === "item/fileChange/patchUpdated") recordFileChangeDiff(message.params || {});
       if (message.method === "item/completed" && message.params?.item?.type === "fileChange") {
@@ -413,12 +418,13 @@ function createBackend(win: typeof windows) {
     if (diff) reviewDiffs.record({ threadId, turnId, diff });
   }
 
-  function recordReviewDiffsFromRpc(method: string, params: any, result: any) {
+  function recordTurnDataFromRpc(method: string, params: any, result: any) {
     if (!["thread/read", "thread/resume", "thread/turns/list"].includes(method)) return;
     const threadId = result?.thread?.id || params?.threadId;
     const turns = result?.thread?.turns || result?.data || [];
     if (typeof threadId !== "string" || !Array.isArray(turns)) return;
     for (const turn of turns) {
+      for (const item of turn?.items || []) automations.record(turn.id,item);
       const changes = (turn?.items || []).flatMap((item: any) => item?.type === "fileChange" && Array.isArray(item.changes) ? item.changes : []);
       const diff = unifiedDiffFromFileChanges(changes);
       if (typeof turn?.id === "string" && diff) reviewDiffs.record({ threadId, turnId: turn.id, diff });
@@ -496,6 +502,8 @@ function createBackend(win: typeof windows) {
             .map((skill: any) => ({ name: skill.name, description: skill.shortDescription || skill.description }));
           return { type: "rpc/result", id, result: { skills } };
         }
+        if (message.method === "host/automation/read" || message.method === "host/automation/pause")
+          return {type:"rpc/result", id, result:await automations.handle(message.method,params)};
         if (message.method === "host/mcp/status") return { type: "rpc/result", id, result: await mcpStatus() };
         let result;
         if (message.method === "host/thread/live") result = await readLiveThread(params.threadId);
@@ -525,7 +533,7 @@ function createBackend(win: typeof windows) {
             if (usage) result.thread.tokenUsage = usage;
           } catch { /* A missing or rotated rollout must not block opening a conversation. */ }
         }
-        recordReviewDiffsFromRpc(message.method, params, result);
+        recordTurnDataFromRpc(message.method, params, result);
         return { type: "rpc/result", id, result };
       } catch (error) {
         return rpcErrorPayload(id, error);

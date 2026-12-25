@@ -1167,3 +1167,15 @@ html.mobile-device.mobile-wide{--sidebar-w:clamp(210px,29vw,260px)}
 #remoteSettings .danger,#remoteSettings .remote-status.error{color:#e76963}
 #remoteSettings [hidden]{display:none}
 #remoteSettings[aria-busy] .remote-body{pointer-events:none;opacity:.65}
+
+.message-text .automation-card{display:grid;gap:5px;margin-block:10px;padding:13px 15px;max-width:440px;border:1px solid var(--app-border-default);border-radius:13px;background:var(--app-panel);color:var(--app-text-secondary);font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+.message-text .automation-card>span:first-child{color:var(--app-link);font-size:12px;font-weight:500}
+.message-text .automation-card>span:nth-child(2){font-size:15px;font-weight:600;color:var(--app-text)}
+.message-text .automation-card>button,.automation-confirm button{justify-self:start;min-height:40px;margin-top:4px;padding:6px 14px;color:var(--app-link);background:var(--app-fog);border:1px solid var(--app-border-default);border-radius:10px;font-size:14px;font-weight:500}
+.message-text .automation-card>button:hover,.automation-confirm button:hover{background:var(--app-hover)}
+.message-text .automation-card>button:disabled{opacity:.55;cursor:wait}
+.automation-confirm{margin:auto;padding:20px;width:min(380px,calc(100vw - 28px));max-height:90dvh;color:var(--app-text);background:var(--app-panel);border:1px solid var(--app-border-default);border-radius:18px;overflow-wrap:anywhere}
+.automation-confirm::backdrop{background:#0007}
+.automation-confirm h2{margin:0 0 12px;font-size:17px}
+.automation-confirm p{margin:6px 0 14px;color:var(--app-text-secondary);line-height:1.5}
+.automation-confirm button:last-child{margin-inline-start:8px;background:#2758d8;color:#fff}

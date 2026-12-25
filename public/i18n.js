@@ -4,6 +4,22 @@ export const LOCALE_PREFERENCES = Object.freeze(["system", "zh-CN", "en"]);
 const ZH_CN = Object.create(null);
 
 Object.assign(ZH_CN, {
+  "Pause task": "暂停任务",
+  "Pause scheduled task?": "暂停这项定时任务？",
+  "Future runs will be paused. A run already in progress can continue.": "将暂停后续执行，已经开始的任务会继续运行。",
+  "Confirm pause": "确认暂停",
+  "Task enabled": "已启用",
+  "Task paused": "已暂停",
+  "Next run {time}": "下次执行 {time}",
+  "Could not verify the pause. Check the task status.": "未能确认暂停结果，请核对任务状态。",
+  "Refresh status": "刷新状态",
+  "Scheduled task": "定时任务",
+  "Details unavailable": "本轮没有任务详情",
+  "Paused at the time": "记录时已暂停",
+  "Enabled at the time": "记录时已启用",
+  "Daily": "每天",
+  "Every {days} days": "每 {days} 天一次",
+  "Scheduled for {time}": "当时计划于 {time} 执行",
   "Agent environment": "运行环境",
   "Yesterday": "昨天",
   "Waiting for your answer": "等待你回答",

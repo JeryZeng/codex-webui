@@ -1,6 +1,8 @@
 import { endpoint } from './runtime.js';
 import { highlightCode } from "./code-highlight.js";
 import { marked } from "marked";
+import { translate } from "./i18n.js";
+import { recordedAutomations, isAutomationId, automationLines } from "./automation-data.js";
 import katex from "katex";
 import createDOMPurify from "dompurify";
 
@@ -278,10 +280,46 @@ function sanitizeHtml(html) {
     .replace(/(?:href|src)\s*=\s*(["'])\s*javascript:[\s\S]*?\1/gi, "href=\"#\"");
 }
 
-export function renderAssistantMarkdown(source = "", { cwd = "" } = {}) {
+// The assistant only supplies a reference. Resolve it against tool results
+// from this turn, never against a different environment or a live scheduler.
+function automationSnapshot(id, activities) {
+  let match;
+  for (const item of activities?.values() || []) {
+    const entry = recordedAutomations(item).find(task => task.id === id);
+    if (entry) match = entry;
+  }
+  return match;
+}
+
+function automationCards(text, activities, t, blocks) {
+  if (!text.includes("\uE200")) return text;
+  // Suppress an unfinished marker between streaming deltas.
+  text = text.replace(/\uE200(?:g|ge|gen|genu|genui(?:\uE202[^\uE201\n]*)?)?$/, "");
+  return text.replace(/\uE200genui\uE202([^\uE201\n]*)\uE201/g, (whole, json) => {
+    let id;
+    try { id = JSON.parse(json)?.display_automation?.automation_id; }
+    catch { return whole; }
+    if (!isAutomationId(id)) return whole;
+    const task = automationSnapshot(id, activities);
+    const lines = automationLines(task,t,false);
+    if (!blocks) return lines.join("\n");
+    const ref = task ? ' data-automation-id="' + id + '"' : '';
+    return stash(blocks, '<span class="automation-card"' + ref + '>' +
+      lines.map(line => '<span>' + escapeHtml(line) + '</span>').join("") + '</span>');
+  });
+}
+
+export function copyAssistantText(source, activities, t = translateEnglish) {
+  return automationCards(source, activities, t);
+}
+
+function translateEnglish(key, values) { return translate(key, "en", values); }
+
+export function renderAssistantMarkdown(source = "", { cwd = "", activities, t = translateEnglish } = {}) {
   const protectedBlocks = [];
   const { text: protectedText } = renderMath(stripAgentInternalMarkup(source), protectedBlocks);
-  const text = protectCodexFileCitations(padCjkEmphasis(protectedText), cwd, protectedBlocks);
+  const withCards = automationCards(protectedText, activities, t, protectedBlocks);
+  const text = protectCodexFileCitations(padCjkEmphasis(withCards), cwd, protectedBlocks);
   marked.setOptions({ gfm: true, breaks: true });
   let html = marked.parse(text, { async: false });
   const localLinks = protectLocalProtocolLinks(html);

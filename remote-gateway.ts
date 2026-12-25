@@ -116,7 +116,7 @@ class Link {
     clearTimeout(this.retry);
     const payload = await (bundle ??= build(this.root).catch(err => { bundle=undefined; throw err; }));
     if (this.closed) throw new Error("环境配置已更改");
-    const key = createHash("sha256").update("relay-v2").update(targetKey(this.target)).digest("hex").slice(0,32);
+    const key = createHash("sha256").update("relay-v3.1").update(targetKey(this.target)).digest("hex").slice(0,32);
     const command = nodeCommand(this.target.env,bootstrap(key,!!this.apns));
     return new Promise<any>((resolve,reject) => {
       const child = this.child = spawn("ssh",sshArgs(this.target.server,command));
