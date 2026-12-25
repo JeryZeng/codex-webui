@@ -208,6 +208,7 @@ Object.assign(ZH_CN, {
   "Attached context": "已附加的上下文",
   "Attach files": "附加文件",
   "Could not start Codex voice. Check the CLI version, account and thread settings.": "无法启动 Codex 语音，请检查 CLI 版本、账号和会话设置。",
+  "Voice assistant continued": "语音助手继续处理",
   "Voice conversation": "实时语音对话",
   "Start voice": "开始通话",
   "Hang up": "挂断",

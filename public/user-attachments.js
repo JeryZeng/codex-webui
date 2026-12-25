@@ -51,13 +51,25 @@ export async function readImage(file, signal) {
 
 // Native voice handoffs store recent dialogue alongside the actual request.
 // Only unwrap a whole handoff, never markup quoted in ordinary text or code.
-export function voiceInputText(text, preview = false) {
+function voiceHandoff(text, preview = false) {
   const source = text.trim();
   if (!source.startsWith('<realtime_delegation>')) return null;
   const match = preview
     ? /^<realtime_delegation>\s*<input>(.*?)(?:<\/input>|$)/s.exec(source)
-    : /^<realtime_delegation>\s*<input>(.*?)<\/input>\s*(?:<transcript_delta>.*<\/transcript_delta>\s*)?<\/realtime_delegation>$/s.exec(source);
-  return match ? decodeXML(match[1].trim()) : null;
+    : /^<realtime_delegation>\s*<input>(.*?)<\/input>\s*(?:<transcript_delta>(.*)<\/transcript_delta>\s*)?<\/realtime_delegation>$/s.exec(source);
+  if (!match) return null;
+  const input = decodeXML(match[1].trim());
+  // A callback can repeat the last user line, followed by the assistant's
+  // new speech. A fresh utterance normally ends with a user line instead.
+  const parts = (match[2] || '').split(/^[ \t]*(user|assistant)[ \t]*[:：][ \t]*/m);
+  const lastUser = parts.lastIndexOf('user');
+  const afterUser = lastUser > 0 && parts[lastUser + 2] === 'assistant' &&
+    parts[lastUser + 3].trim() && decodeXML(parts[lastUser + 1].trim()) === input;
+  return {text:input, voice:input && afterUser ? 'followup' : 'request'};
+}
+
+export function voiceInputText(text, preview = false) {
+  return voiceHandoff(text, preview)?.text ?? null;
 }
 
 // The live rollout uses snake_case, whereas the app-server API uses camelCase.
@@ -66,10 +78,11 @@ export function userInputParts(content = []) {
   const images = [], lines = [];
   for (const part of content) {
     if (part.type === 'text' && typeof part.text === 'string') {
-      const spoken = voiceInputText(part.text);
+      const spoken = voiceHandoff(part.text);
       if (spoken !== null) {
         // Speech is plain text, including anything resembling an upload marker.
-        lines.push(spoken);
+        if (content.length === 1) return {...spoken, images};
+        lines.push(spoken.text);
         continue;
       }
       for (const line of part.text.split('\n')) {

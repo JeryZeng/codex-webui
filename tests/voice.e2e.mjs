@@ -66,6 +66,25 @@ try {
   }});
   assert.equal(await page.textContent('#conversation .user-message'),'开始检查');
   assert.equal(await page.inputValue('#prompt'),'unsent draft');
+  const spoken = (id,delta) => ({id,type:'userMessage',content:[{type:'text',text:
+    `<realtime_delegation><input>开始检查</input><transcript_delta>${delta}</transcript_delta></realtime_delegation>`}]});
+  const callback = spoken('followup','assistant: 准备好了\nuser: 开始检查\nassistant: 完成了');
+  const sendItem = (turnId, item) => notify('item/completed',{threadId:'chat',turnId,item});
+  sendItem('second',callback);
+  sendItem('second',{id:'result',type:'agentMessage',text:'结果正常'});
+  const label = page.locator('#conversation .voice-continuation-label');
+  assert.equal(await label.textContent(),'语音助手继续处理');
+  sendItem('second',callback);
+  sendItem('third',spoken('again','assistant: 请确认\nuser: 开始检查'));
+  await page.waitForSelector('[data-user-turn-id="third"] .user-message');
+  assert.equal(await label.count(),1);
+  assert.equal(await page.locator('.voice-continuation .message-actions').count(),0);
+  assert.deepEqual(await page.locator('#conversation .user-message').allTextContents(),['开始检查','开始检查']);
+  assert.match(await page.textContent('#conversation'),/结果正常/);
+  sendItem('typed',{id:'typed',type:'userMessage',content:[{type:'text',text:'开始检查'}]});
+  sendItem('new',spoken('new','user: 开始检查\nassistant: 已完成'));
+  await page.waitForSelector('[data-user-turn-id="new"] .user-message');
+  assert.equal(await label.count(),1);
   await page.click('#voiceMute');
   await page.click('#voiceSound');
   assert.ok(await page.evaluate(() => !track.enabled && document.querySelector('#voiceAudio').muted));

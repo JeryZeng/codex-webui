@@ -1341,6 +1341,31 @@ function renderTurn(turn,root=$('#conversation'),preserveItems=null){
   syncTurnProgress(turn.id,turn);
 }
 const renderedInputs = new WeakMap();
+// Wait until history pages and live events have settled into display order.
+// The raw inputs stay associated with their turns, including tool results.
+let voiceRefreshPending = false;
+function scheduleVoiceRefresh() {
+  if (voiceRefreshPending) return;
+  voiceRefreshPending = true;
+  queueMicrotask(() => {
+    voiceRefreshPending = false;
+    const root = $('#conversation');
+    let previous;
+    for (const el of root.querySelectorAll('[data-user-turn-id]')) {
+      const input = renderedInputs.get(el);
+      const followup = Boolean(input?.voice === 'followup' && previous?.voice && previous.text === input.text);
+      previous = input;
+      if (el.classList.contains('voice-continuation') === followup) continue;
+      const body = el.querySelector('.user-message, .voice-continuation-label');
+      el.classList.toggle('voice-continuation', followup);
+      el.classList.toggle('user-turn', !followup);
+      body.className = followup ? 'voice-continuation-label' : 'user-message';
+      body.textContent = followup ? t('Voice assistant continued') : input.text;
+      historyActions.decorate(el, el.dataset.userTurnId, followup ? {text:'',images:[]} : input,
+        !followup && el.parentElement === root);
+    }
+  });
+}
 function renderMessageTime(node, date, now) {
   const {short,full} = formatMessageTime(date, now, t('Yesterday'));
   if (node.textContent !== short) node.textContent = short;
@@ -1421,7 +1446,7 @@ function claimOptimisticUser(item,root,turnId) {
 }
 function placeUserMessage(el,turnId,root,steering){
   const timeline=state.turns.get(turnId);
-  const inStream=steering??Boolean(root.querySelector(`.user-turn[data-user-turn-id="${CSS.escape(turnId)}"]`)
+  const inStream=steering??Boolean(root.querySelector(`[data-user-turn-id="${CSS.escape(turnId)}"]`)
     ||timeline?.querySelector('.turn-event-stream > *, .turn-final-slot > *'));
   el.dataset.userTurnId=turnId;
   if(inStream){
@@ -1529,12 +1554,13 @@ function upsertItem(item,turnId,root=$('#conversation'),live=true,steering){
   }
   if(item.type==='userMessage'){
     if(steering!==undefined&&steering!==(el.parentElement!==root))placeUserMessage(el,turnId,root,steering);
-    const body = el.querySelector('.user-message'), content = userInputParts(item.content);
+    const body = el.querySelector('.user-message, .voice-continuation-label'), content = userInputParts(item.content);
+    if (content.voice || renderedInputs.get(el)?.voice) scheduleVoiceRefresh();
     const reply = parseQuestionReply(content.text);
     if (reply) {
       renderQuestionReply(body,reply,el.dataset.optimisticUser ? new Map() : answeredQuestions,item.id);
       syncAsyncQuestions(turnId);
-    } else if (!sameInput(renderedInputs.get(el), content)) {
+    } else if (!el.classList.contains('voice-continuation') && !sameInput(renderedInputs.get(el), content)) {
       body.textContent = content.text;
       if (content.images.length) {
         const gallery = document.createElement('div');
@@ -1544,7 +1570,7 @@ function upsertItem(item,turnId,root=$('#conversation'),live=true,steering){
       }
     }
     renderedInputs.set(el, content);
-    if (!reply) historyActions.decorate(el, turnId, content, el.parentElement === root && !el.dataset.pendingSteer);
+    if (!reply && !el.classList.contains('voice-continuation')) historyActions.decorate(el, turnId, content, el.parentElement === root && !el.dataset.pendingSteer);
     setMessageTime(el, item.startedAtMs ?? item.completedAtMs);
   }
   const questions=item.type==='agentMessage'&&asyncQuestions(item);
