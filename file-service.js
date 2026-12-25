@@ -22,7 +22,7 @@ function decodePath(value) {
   catch { return value; }
 }
 
-function expandFilePath(value, home) {
+export function expandFilePath(value, home) {
   const input = String(value || "").trim();
   if (!input || input.length > 8192 || input.includes("\0")) throw new Error("Invalid file path");
   if (/^file:/i.test(input)) return fileURLToPath(input);

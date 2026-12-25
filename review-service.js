@@ -14,7 +14,7 @@ function runGit(cwd, args, input) {
   return result.stdout.toString().trim();
 }
 
-function validateReviewDiffShape(diff) {
+export function validateReviewDiffShape(diff) {
   const modes = [...diff.matchAll(/^(?:(?:new|old|deleted) file )?mode (\d+)$/gm), ...diff.matchAll(/^index [0-9a-f]+\.\.[0-9a-f]+ (\d+)$/gm)].map(match => match[1]);
   if (modes.includes("120000")) throw new Error("Review diff may not create or modify symbolic links");
   if (modes.some(mode => mode !== "100644" && mode !== "100755")) throw new Error("Review diff contains an unsupported file mode");
@@ -22,7 +22,10 @@ function validateReviewDiffShape(diff) {
 }
 
 function parsedDiffPaths(cwd, diff) {
-  const output = runGit(cwd, ["apply", "--numstat", "-z"], diff);
+  return parseReviewPaths(runGit(cwd, ["apply", "--numstat", "-z"], diff));
+}
+
+export function parseReviewPaths(output) {
   const paths = output.split("\0").filter(Boolean).map(record => {
     const first = record.indexOf("\t");
     const second = first < 0 ? -1 : record.indexOf("\t", first + 1);
@@ -33,7 +36,7 @@ function parsedDiffPaths(cwd, diff) {
   return paths;
 }
 
-function validateReviewDiffPaths(root, paths) {
+export function validateReviewDiffPaths(root, paths, checkLinks=true) {
   for (const path of paths) {
     const parts = path.split(/[\\/]/);
     if (!path || path.startsWith("/") || parts.includes("..")) throw new Error("Review diff contains an unsafe path");
@@ -41,6 +44,7 @@ function validateReviewDiffPaths(root, paths) {
     if (first === ".git" || first.startsWith(".git") || first === "node_modules" || first === ".env" || first.startsWith(".env.")) {
       throw new Error(`Review diff targets a protected or sensitive path: ${path}`);
     }
+    if (!checkLinks) continue;
     let current = root;
     for (const part of parts) {
       current = resolve(current, part);

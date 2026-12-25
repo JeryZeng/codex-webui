@@ -11,20 +11,22 @@ type Pending = { resolve(value: any): void; reject(error: Error): void };
 // Bun's built-in ws shim doesn't implement ws+unix. Load the installed Node
 // implementation only when connecting to the local Codex control socket.
 type Windows = ReturnType<typeof windowsRuntime>;
-function openSocket(home: string, win: Windows) {
+function openSocket(home: string, win: Windows, command?:string[]) {
   const load = createRequire(import.meta.url);
   const NodeWS: typeof WebSocket = typeof Bun === "undefined" ? WebSocket : load(join(dirname(load.resolve("ws/package.json")), "lib/websocket.js"));
-  if (win) {
+  if (win || command) {
     // Codex's proxy bridges the Windows control socket to stdio. Run the
     // WebSocket handshake over these pipes, without opening a TCP listener.
-    const proxy = spawn(win.executable, ["app-server", "proxy"], {
-      cwd: win.roots[0], stdio: ["pipe", "pipe", "ignore"],
+    const proxy = spawn(command ? "ssh" : win!.executable, command || ["app-server", "proxy"], {
+      cwd: win?.roots[0], stdio: ["pipe", "pipe", "ignore"],
     });
+    proxy.stdin.on("error", () => {});
     const stream = Duplex.from({ readable: proxy.stdout, writable: proxy.stdin });
+    stream.on("error", () => {});
     const pipe = Object.assign(stream, { setTimeout: () => stream, setNoDelay: () => stream });
     proxy.on("error", error => pipe.destroy(error));
     const socket = new NodeWS("ws://localhost/", {
-      handshakeTimeout: 3000, createConnection: () => pipe,
+      handshakeTimeout: command ? 20000 : 3000, createConnection: () => pipe,
     });
     socket.once("close", () => { pipe.destroy(); proxy.kill(); });
     return socket;
@@ -45,11 +47,22 @@ export class DaemonClient {
   onMessage = (_message: any) => {};
   onDisconnect = () => {};
 
-  constructor(private home: () => string, private win: Windows = null) {}
+  constructor(private home: () => string, private win: Windows = null,
+    private ssh?: {args:string[]; ready:(info:any)=>void}) {}
+
+  async ready() {
+    if (this.stopped) throw new Error("Codex WebUI is shutting down");
+    const attempt = this.connecting ??= this.connect();
+    try { await attempt; }
+    catch (error) {
+      if (this.connecting === attempt) this.connecting = undefined;
+      throw error;
+    }
+  }
 
   private async connect() {
     const home = this.home();
-    const socket = this.socket = openSocket(home, this.win);
+    const socket = this.socket = openSocket(home, this.win, this.ssh?.args);
     let ready = false;
     socket.on("error", () => socket.terminate());
     socket.on("close", () => {
@@ -82,9 +95,10 @@ export class DaemonClient {
         clientInfo: { name: "codex-webui", title: "Codex WebUI", version: "0.2.0" },
         capabilities: { experimentalApi: true },
       }, 4000);
-      if (realpathSync(this.win ? mountPath(info.codexHome) : info.codexHome) !== realpathSync(home)) throw new Error("Unexpected Codex home");
+      if (!this.ssh && realpathSync(this.win ? mountPath(info.codexHome) : info.codexHome) !== realpathSync(home)) throw new Error("Unexpected Codex home");
       this.send({ method: "initialized", params: {} });
       ready = true;
+      this.ssh?.ready(info);
     } catch (error) {
       socket.terminate();
       throw error;
@@ -112,14 +126,7 @@ export class DaemonClient {
   }
 
   async request(method: string, params: any) {
-    if (this.stopped) throw new Error("Codex WebUI is shutting down");
-    // A missing socket must not cache a failed connection forever.
-    const attempt = this.connecting ??= this.connect();
-    try { await attempt; }
-    catch (error) {
-      if (this.connecting === attempt) this.connecting = undefined;
-      throw error;
-    }
+    await this.ready();
     return this.rpc(method, params, 30000);
   }
 

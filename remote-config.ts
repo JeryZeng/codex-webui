@@ -43,7 +43,7 @@ export function environmentFields(e: any) {
 
 export function sshArgs(s: Server, command: string) {
   return [
-    "-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oForwardAgent=no",
+    "-T", "-C", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oForwardAgent=no",
     "-oClearAllForwardings=yes", "-oForwardX11=no", "-oPermitLocalCommand=no",
     "-oConnectTimeout=10", "-oServerAliveInterval=15", "-oServerAliveCountMax=3",
     ...(process.env.CODEX_WEBUI_SSH_CONFIG ? ["-F", process.env.CODEX_WEBUI_SSH_CONFIG] : []),
@@ -52,12 +52,20 @@ export function sshArgs(s: Server, command: string) {
     "--", s.host, command,
   ];
 }
-const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+export const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 export function remoteCommand(env: Environment, script: string) {
   const args = env.container ? ["docker", "exec", "-i", ...(env.containerUser ? ["-u", env.containerUser] : []), env.container] : [];
   // A non-interactive SSH shell does not necessarily load the user's profile.
   const path = 'export PATH="$PATH:$HOME/.local/bin:$HOME/.npm-global/bin:/usr/local/bin:/opt/homebrew/bin"; ';
   return [...args, "sh", "-c", path + script].map(quote).join(" ");
+}
+export function codexCommand(env: Environment, script:string) {
+  const cd = env.cwd ? "cd "+quote(env.cwd) : 'cd "$HOME"';
+  const path = env.codex ? 'export PATH='+quote(dirname(env.codex))+':"$PATH"; ' : "";
+  return remoteCommand(env, path + 'bin='+quote(env.codex || "codex")+'; ' +
+    'if ! command -v "$bin" >/dev/null; then for dir in "$HOME"/.nvm/versions/node/v*/bin; do ' +
+    'if test -x "$dir/codex"; then export PATH="$dir:$PATH"; fi; done; fi; ' +
+    cd+' || exit 1; '+script);
 }
 export function nodeCommand(env: Environment, script: string) {
   const path = env.codex ? 'export PATH=' + quote(dirname(env.codex)) + ':$PATH; ' : "";
@@ -73,7 +81,7 @@ export function sshError(message: string) {
     return "SSH 主机密钥未信任或已变更，请先在 WebUI 主机上核对指纹并更新 known_hosts";
   return message.trim().slice(-600) || "SSH 连接已断开，请检查地址、密钥和目标环境";
 }
-function probe(server: Server, command: string) {
+export function probe(server: Server, command: string) {
   return new Promise<string>((resolve, reject) => {
     const child = spawn("ssh", sshArgs(server, command), {stdio:["ignore","pipe","pipe"],timeout:20000});
     let output = "", error = "";
@@ -140,13 +148,9 @@ export class RemoteStore {
       return {containers:output.split(/\r?\n/).filter(name => identifier.test(name))};
     } else if (action === "testEnv") {
       const env = {id:"", ...environmentFields(input)};
-      const version = await probe(server, nodeCommand(env, `
-        if (+process.versions.node.split('.')[0] < 20) throw Error("Node.js 20+ required");
-        const [cwd, bin] = process.argv.slice(1);
-        process.chdir(cwd || require("os").homedir());
-        const result = require("child_process").spawnSync(bin, ["--version"], {encoding:"utf8"});
-        if (result.status !== 0) throw Error(result.error?.message || result.stderr || "Codex unavailable");
-        console.log(process.version + " · " + result.stdout.trim() + " · " + process.cwd());
+      const version = await probe(server, codexCommand(env, `
+        "$bin" --version && "$bin" app-server proxy --help >/dev/null &&
+        "$bin" app-server daemon version && pwd
       `));
       return {message:version.slice(-500)};
     } else if (action === "saveServer") {

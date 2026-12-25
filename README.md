@@ -185,20 +185,22 @@ Changes apply on the next submission. Running turns continue, and queued message
 
 ## Remote SSH and Docker environments
 
-1. As the account running WebUI, verify the SSH host fingerprint and configure non-interactive public-key login. SSH aliases in `~/.ssh/config` work. The selected Unix host or container needs a shell, Node.js 20+, a writable `/tmp` and a signed-in Codex CLI.
+1. As the account running WebUI, verify the SSH host fingerprint and configure non-interactive public-key login. SSH aliases in `~/.ssh/config` work. The selected Unix host or container needs a shell and a signed-in Codex CLI supporting `app-server daemon` and `app-server proxy`.
 2. Open **管理远程服务器** (Manage remote servers) in the environment menu. Add a name and SSH host or alias. The SSH user, port and key filename under `~/.ssh` are optional. Test and save.
 3. Add one or more host or Docker environments. The SSH user needs permission to run `docker ps` and `docker exec` for Docker. Pick a running container or enter its name. Use the existing Codex user's account and working directory. The executable defaults to `codex` on the target PATH. The connection test checks versions and the working directory. Model access requires working credentials and connectivity.
 4. Save and select the environment from the menu. WebUI remembers the selection and keeps separate drafts and last-opened threads. Environments using the same `CODEX_HOME` share Codex history.
 
 WebUI stores connection settings on the gateway in `$XDG_CONFIG_HOME/codex-webui/servers.json` (default `~/.config/codex-webui/servers.json`, mode `0600`). Keep private keys and passwords out of the form. All authorized WebUI clients share these connections and can access files and terminals with the target account's privileges. Only grant WebUI access to trusted users.
 
-Selecting an environment streams a background service over SSH, using `docker exec -i` for containers. It listens on private Unix sockets. The gateway keeps each used connection open when the browser closes or switches environments. After an SSH disconnection it retries with backoff from 2 to 60 seconds. Tasks continue while the remote process survives. It buffers up to 64 unacknowledged notifications in memory. Terminal sessions close and commands are never automatically replayed.
+WebUI runs `codex app-server proxy` over compressed SSH, using `docker exec -i` for containers. If the control socket is missing, it first runs `codex app-server daemon start`. The default transport needs no remote WebUI process, extra port or SSH service inside the container. Use the same account and `CODEX_HOME` as the TUI. Independent writers such as a CLI started with `--no-daemon` can still hold an exclusive lock.
 
-The remote process exits after about ten minutes without a gateway connection or active turns. Reopen the environment after restarting the gateway. Host reboots, container shutdowns or SSH session cleanup can interrupt tasks. Removing a configuration disconnects the gateway and leaves project files and history intact.
+The gateway uses Codex file APIs for directory browsing and small files, and SSH on demand for streaming, byte ranges, terminals and Git. It reconnects after network loss and reconciles tracked turns and queued messages without replaying writes. Tasks can continue as long as the container and daemon survive. Terminal sessions end on disconnect. Reopen the environment after restarting the gateway. Notifications for tasks completed across a gateway restart may be missed.
+
+Before upgrading, let old tasks, approval requests, queued messages and terminal operations finish. The legacy service exits after about ten minutes without a gateway connection or active turns. Let it release its writers before switching. Verify that `/api/health?runtime=<environment ID>` reports `transport` as `codex-proxy`. For a rollback, wait until idle, set `CODEX_WEBUI_LEGACY_REMOTE_IDS` to a comma-separated list of environment IDs and restart the gateway. Legacy mode requires Node.js 20+ on the target. Connection failures never trigger automatic fallback to a second writer.
 
 ## Sending to a thread open in another client
 
-WebUI tries its own Codex process first. On a writer conflict, it checks the local daemon over the Unix socket under the same `CODEX_HOME`. If the daemon already has that thread loaded, WebUI joins it and sends directly when idle or queues the message when busy. A standalone CLI still needs to release its own lock. WebUI never deletes locks or terminates the other process.
+Local environments try their own Codex process first. On a writer conflict, it checks the local daemon over the Unix socket under the same `CODEX_HOME`. If the daemon already has that thread loaded, WebUI joins it and sends directly when idle or queues the message when busy. A standalone CLI still needs to release its own lock. WebUI never deletes locks or terminates the other process.
 
 You can answer approvals and questions in a shared thread. Push notifications and completion alerts cover only turns started from WebUI, including queued submissions. After a daemon disconnect, WebUI reconnects and checks the latest 20 turns for missed results. Ownership records live in memory and reset on a WebUI service restart. If delivery is uncertain, check the conversation and queue before resending.
 

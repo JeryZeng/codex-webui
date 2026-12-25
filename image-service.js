@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 export const LOCAL_IMAGE_MAX_BYTES = 25 * 1024 * 1024;
 
-const IMAGE_TYPES = new Map([
+export const IMAGE_TYPES = new Map([
   [".avif", "image/avif"],
   [".bmp", "image/bmp"],
   [".gif", "image/gif"],

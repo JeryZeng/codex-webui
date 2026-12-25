@@ -7,7 +7,7 @@ const resume = { threadId: "t", excludeTurns: true };
 const input = { threadId: "t", input: [{ type: "text", text: "hello" }], clientUserMessageId: "web" };
 const locked = () => { throw new Error("thread t already has an active writer"); };
 
-function fixture() {
+function fixture(direct=false) {
   const events: string[] = [], notifications: string[] = [], calls: string[] = [];
   const state = {
     loaded: true, busy: false, disconnected: 0, history: [] as any[],
@@ -32,7 +32,7 @@ function fixture() {
   const router = new ThreadRouter(async (method, params) => state.local(method, params), daemon, (event, notify) => {
     events.push(event.method);
     if (notify) notifications.push(event.method);
-  }, () => { state.disconnected++; });
+  }, () => { state.disconnected++; }, direct);
   const send = (method: string, params: any) => daemon.onMessage({ method, params: { threadId: "t", ...params } });
   return { router, state, daemon, events, notifications, calls, send };
 }
@@ -369,4 +369,36 @@ test("voice traffic stays on the resumed writer through the end of a call", asyn
   target.release();
   expect(calls.slice(-2)).toEqual(["thread/realtime/start","thread/realtime/stop"]);
   router.close();
+});
+
+test("SSH direct use shares the native owner, queues during external work and only notifies own submissions", async () => {
+  const {router,state,send,notifications,calls}=fixture(true);
+  try {
+    state.busy=true;
+    state.loaded=false;
+    state.local=()=>{throw Error("unexpected stdio call")};
+    const result=await router.request("turn/start",input);
+    expect(result.queuedSubmission.id).toBe("queued");
+    expect(calls).toEqual(["thread/resume","thread/read","thread/queue/add"]);
+    send("turn/completed",{turn:{id:"external"}});
+    expect(notifications).toEqual([]);
+    send("turn/started",{turn:{id:"mine",items:[{type:"userMessage",clientId:"web"}]}});
+    send("turn/completed",{turn:{id:"mine"}});
+    expect(notifications).toContain("turn/completed");
+  } finally {router.close()}
+});
+
+test("a direct SSH failure never opens a private writer or replays the submission", async () => {
+  const {router,state,calls}=fixture(true);
+  let fallback=0;
+  state.local=()=>{fallback++;return {}};
+  try {
+    state.handler=method=>{if(method==="thread/resume")locked()};
+    await expect(router.request("turn/start",input)).rejects.toThrow("writer");
+    expect(router.owns("t")).toBe(false);
+    state.handler=method=>{if(method==="turn/start")throw Error("connection exited")};
+    await expect(router.request("turn/start",input)).rejects.toThrow("exited");
+    expect(calls.filter(x=>x==="turn/start")).toHaveLength(1);
+    expect(fallback).toBe(0);
+  } finally {router.close()}
 });

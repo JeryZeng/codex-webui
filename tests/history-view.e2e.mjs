@@ -75,11 +75,14 @@ try {
   const opening=open('chat');
   await root.locator('.history-preview').waitFor({state:'attached'});
   assert((await root.textContent()).includes('Final answer'));
+  const cachedWidth=await root.locator('.history-preview .message-text').evaluate(el=>el.clientWidth);
+  assert(cachedWidth>250,'preview must use the full message column');
   assert.equal(calls.at(-1).stamp,'saved');
   release();
   assert(await opening);
   assert.equal(await root.locator('.history-preview').count(),0);
   assert.equal(await root.locator('.turn-final-slot .message-text').count(),1);
+  assert.equal(await root.locator('.turn-final-slot .message-text').evaluate(el=>el.clientWidth),cachedWidth);
   assert(await open('running'));
   await root.getByText('Working now',{exact:true}).waitFor();
   assert.equal(calls.filter(c=>c.op==='output').length,0);

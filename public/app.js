@@ -1074,12 +1074,26 @@ function showCachedHistory(root,page){
       const user=item.type==='userMessage';
       if(!user && item.type!=='agentMessage')continue;
       const row=document.createElement('article');
-      row.className=user?'turn user-turn':'turn assistant-turn';
+      row.className=user?'turn user-turn':'turn assistant-turn native-turn-timeline';
       const body=document.createElement('div');
       body.className=user?'user-message':'message-text';
-      if(user)body.textContent=userInputParts(item.content).text;
-      else body.innerHTML=renderAssistantMarkdown(agentMessageText(item),{cwd:state.active?.cwd,t});
-      row.append(body);
+      if(user){
+        const content=userInputParts(item.content);
+        const reply=parseQuestionReply(content.text);
+        if(reply)renderQuestionReply(body,reply,new Map(),item.id);
+        else body.textContent=content.text;
+        if(content.images.length){
+          const gallery=document.createElement('div');
+          gallery.className=content.text?'user-images with-caption':'user-images';
+          for(const part of content.images)gallery.append(imageButton(part,t('Image')));
+          body.prepend(gallery);
+        }
+        row.append(body);
+      }else{
+        row.innerHTML='<div class="turn-final-slot"><div class="assistant-response"></div></div>';
+        body.innerHTML=renderAssistantMarkdown(agentMessageText(item),{cwd:state.active?.cwd,t});
+        row.querySelector('.assistant-response').append(body);
+      }
       preview.append(row);
     }
   }

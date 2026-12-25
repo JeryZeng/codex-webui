@@ -2,7 +2,8 @@ import { HistoryView } from "./thread-history-view";
 import { modelPreferences } from "./model-preferences";
 import { VoiceSessions } from "./voice-sessions";
 import { AutomationService } from "./automation-service";
-import { RemoteGateway } from "./remote-gateway";
+import { NativeFiles } from "./remote-files";
+import { RemoteGateway, type NativeTarget } from "./remote-gateway";
 import { remoteNotifications, remoteTerminal, runAgent } from "./remote-agent";
 import { windowsRuntime, mountPath, drivePath, mountedFile, windowsDisplayPath } from "./windows-runtime";
 import { DaemonClient } from "./daemon-client";
@@ -70,7 +71,7 @@ const publicDir = resolve(appRoot, "public");
 const ntfyTopic = !agent && process.env.CODEX_WEBUI_NTFY_TOPIC || null;
 const localPush = agent ? null : loadAPNs(process.env);
 const apns = agent ? remoteNotifications : localPush;
-const gateway = agent ? null : new RemoteGateway(appRoot,localPush);
+const gateway = agent ? null : new RemoteGateway(appRoot,localPush,remote=>createBackend(null,remote));
 // Do not pass inline provider credentials to the app server or terminal.
 delete process.env.CODEX_WEBUI_APNS_PRIVATE_KEY;
 const ntfyUrl = (process.env.CODEX_WEBUI_NTFY_URL || "https://ntfy.sh").replace(/\/+$/, "");
@@ -181,19 +182,23 @@ function assetVersion(path: string) {
 
 // Each runtime owns a child, control socket, subscribers, requests, approvals,
 // review diffs and timers. Authentication, the listener and APNs are shared.
-function createBackend(win: typeof windows) {
-  const homeDir = win?.roots[0] || process.env.HOME || process.cwd();
-  const projectless = !agent && !win && process.env.CODEX_WEBUI_PROJECTLESS === "true";
+function createBackend(win: typeof windows, direct?:NativeTarget) {
+  const files = direct && new NativeFiles(direct,request);
+  const pushTitle = (id:string) => direct
+    ? "["+direct.target.server.name+" · "+direct.target.env.name+"] "+(threadNames.get(id)||"")
+    : threadNames.get(id);
+  const homeDir = direct?.home || win?.roots[0] || process.env.HOME || process.cwd();
+  const projectless = !direct && !agent && !win && process.env.CODEX_WEBUI_PROJECTLESS === "true";
   const configuredReviewRoot = !agent && !win && process.env.CODEX_WEBUI_REVIEW_ROOT || null;
   if (projectless && !configuredReviewRoot) {
     throw new Error("CODEX_WEBUI_REVIEW_ROOT is required when CODEX_WEBUI_PROJECTLESS=true");
   }
-  const defaultCwd = win?.roots[0] || resolve(process.env.CODEX_WEBUI_CWD || (projectless ? homeDir : appRoot));
-  const browseRoots = agent ? ["/"] : defaultBrowseRoots(homeDir);
+  const defaultCwd = direct?.cwd || win?.roots[0] || resolve(process.env.CODEX_WEBUI_CWD || (projectless ? homeDir : appRoot));
+  const browseRoots = agent || direct ? ["/"] : defaultBrowseRoots(homeDir);
   const imageRoots = [...new Set([...browseRoots, resolve(tmpdir()), resolve("/tmp")])];
   const extraFileRoots = (process.env.CODEX_WEBUI_FILE_ROOTS || "").split(delimiter).filter(isAbsolute);
   const fileRoots = [...new Set([...imageRoots, defaultCwd, ...extraFileRoots])];
-  const reviewRoots = agent ? ["/"] : [resolve(configuredReviewRoot || defaultCwd)];
+  const reviewRoots = agent || direct ? ["/"] : [resolve(configuredReviewRoot || defaultCwd)];
   const display = (path: string) => win ? drivePath(path) : path;
   const mounted = (path?: string | null) => {
     if (!path) return defaultCwd;
@@ -201,13 +206,13 @@ function createBackend(win: typeof windows) {
     if (path === "~") return defaultCwd;
     return path.startsWith("~/") ? resolve(homeDir, path.slice(2)) : mountPath(path);
   };
-  const pushId = (id: string) => win && id ? "win_" + id : id;
+  const pushId = (id: string) => direct && id ? direct.target.env.id + "_" + id : win && id ? "win_" + id : id;
   const clients = new Set<WebSocket>();
   const sseClients = new Set<ServerResponse>();
   const terminalSessions = new Map<WebSocket, ReturnType<typeof createTerminalSession>>();
   const pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
   const reviewDiffs = new ReviewDiffStore();
-  const sidebarProjects = createSidebarProjects(request);
+  const sidebarProjects = createSidebarProjects(request, direct ? async () => null : undefined);
   const automations = new AutomationService(request);
   const liveSessions = new LiveSessionStore();
   const requests = new PendingRequests();
@@ -221,7 +226,15 @@ function createBackend(win: typeof windows) {
   }
   const threadPaths = new Map<string, string>();
   let codexSessionsRoot = resolve(homeDir, ".codex", "sessions");
-  const daemon = new DaemonClient(() => resolve(codexSessionsRoot, ".."), win);
+  const daemon = new DaemonClient(() => resolve(codexSessionsRoot, ".."), win, direct && {
+    args:direct.args,
+    ready(info){
+      connected=true;
+      if (info?.codexHome) codexSessionsRoot=resolve(info.codexHome,"sessions");
+      sidebarProjects.invalidate();
+      broadcast({type:"bridge/status",historyView:true,status:"connected",requests:requestSnapshot(),info});
+    }
+  });
   const daemonRequests = new DaemonRequests();
   const requestSnapshot = () => [...requests.snapshot(), ...daemonRequests.snapshot()];
   const router = new ThreadRouter(request, daemon, (message, notify) => {
@@ -229,12 +242,19 @@ function createBackend(win: typeof windows) {
     if (message.method === "serverRequest/resolved") message.params.requestId = daemonRequests.browserId(message.params.requestId);
     handleCodex(message, daemonRequests, notify);
   }, () => {
+    if (direct) {
+      connected=false;
+      accountLoader.invalidate();
+      automations.reset();
+      broadcast({type:"bridge/status",status:"disconnected",requests:[]});
+      retryDirect();
+    }
     voice.reset(true);
     for (const { id, params } of daemonRequests.disconnect()) {
       broadcast({ type: "codex/notification", payload: { method: "serverRequest/resolved",
         params: { threadId: params.threadId, requestId: id } } });
     }
-  });
+  }, !!direct);
   const voice = new VoiceSessions(id => router.voiceTarget(id));
   let seq = 1;
   let codex: ChildProcessWithoutNullStreams | null = null;
@@ -246,10 +266,20 @@ function createBackend(win: typeof windows) {
 
   const accountLoader = createAccountIdentityLoader(async (refresh) => {
     const account = await request("account/read", { refreshToken: refresh });
-    return win ? buildAccountIdentity(account, null) : resolveAccountIdentity(account);
+    return win || direct ? buildAccountIdentity(account, null) : resolveAccountIdentity(account);
   });
 
+  function retryDirect(delay=1000) {
+    if(shuttingDown || connected || restartTimer)return;
+    restartTimer=setTimeout(()=>{
+      restartTimer=null;
+      if(!connected && !shuttingDown)void daemon.ready().catch(()=>retryDirect(Math.min(delay*2,30000)));
+    },delay);
+    restartTimer.unref();
+  }
+
   function startCodex() {
+    if(direct)throw Error("Remote sessions require Codex daemon");
     if (shuttingDown || codex || restartTimer) return;
     if (win && (!existsSync(win.executable) || !existsSync(defaultCwd))) {
       console.error("[codex-webui] Windows Codex executable or working directory unavailable");
@@ -321,7 +351,8 @@ function createBackend(win: typeof windows) {
     codex.stdin.write(JSON.stringify(message) + "\n");
   }
 
-  function request(method: string, params: any = {}) {
+  function request(method: string, params: any = {}):Promise<any> {
+    if(direct)return daemon.request(method,params);
     const id = seq++;
     sendRaw({ id, method, params });
     return new Promise<any>((resolvePromise, reject) => {
@@ -361,7 +392,7 @@ function createBackend(win: typeof windows) {
     if (message.id !== undefined && message.method) {
       const request = source.add(message);
       if (request && notify) {
-        void apns?.requested({...request, params: {...request.params, threadId: pushId(request.params.threadId)}}, threadNames.get(request.params.threadId))
+        void apns?.requested({...request, params: {...request.params, threadId: pushId(request.params.threadId)}}, pushTitle(request.params.threadId))
           .catch(() => console.error("[APNs] Request notification failed"));
       }
       if (request || !source.has(message.id)) {
@@ -389,7 +420,7 @@ function createBackend(win: typeof windows) {
             method: "item/tool/requestUserInput", requestKey: "async:" + p.item.id,
             params: { threadId: pushId(p.threadId), turnId: p.turnId,
               questions: p.item.questions.map((q: any) => ({ question: q.title, isSecret: q.isSecret })) },
-          }, threadNames.get(p.threadId)).catch(() => console.error("[APNs] Question notification failed"));
+          }, pushTitle(p.threadId)).catch(() => console.error("[APNs] Question notification failed"));
         } else rememberPreview(turnSummaries, p.turnId, p.item.text);
       }
       if (message.method === "project/changed" || message.method === "thread/project/updated") sidebarProjects.invalidate();
@@ -405,7 +436,7 @@ function createBackend(win: typeof windows) {
         if (notify) void notifyNtfyTurnCompleted(p);
         else p.webuiNotify = false;
         source.end(p.threadId, p.turn?.id);
-        if (notify) void apns?.completed({...p, threadId: pushId(p.threadId)}, threadNames.get(p.threadId), turnSummaries.get(p.turn?.id))
+        if (notify) void apns?.completed({...p, threadId: pushId(p.threadId)}, pushTitle(p.threadId), turnSummaries.get(p.turn?.id))
           .catch(() => console.error("[APNs] Notification failed"));
         turnSummaries.delete(p.turn?.id);
       }
@@ -463,6 +494,11 @@ function createBackend(win: typeof windows) {
 
   async function readLiveThread(threadId: unknown) {
     if (typeof threadId !== "string" || !threadId) throw new Error("Invalid thread id");
+    if (direct) {
+      const {data}=await request("thread/turns/list",{threadId,limit:1,sortDirection:"desc",itemsView:"full"});
+      const turn=data?.[0];
+      return {active:turn?.status==="inProgress",turn:turn||null,lastEventAt:null};
+    }
     if (router.owns(threadId)) return { active: false, turn: null, lastEventAt: null };
     const snapshot = await router.activeSnapshot(threadId);
     if (snapshot) return { active: true, turn: snapshot, lastEventAt: null };
@@ -501,6 +537,7 @@ function createBackend(win: typeof windows) {
   }
 
   const historyView = new HistoryView(async (method,params) => {
+    if (method==="host/thread/live" && direct) return null;
     if (method==="host/thread/live") return readLiveThread(params.threadId);
     const page = await router.request(method,params);
     if (params.itemsView==="full") recordTurnDataFromRpc(method,params,page);
@@ -522,7 +559,7 @@ function createBackend(win: typeof windows) {
         }
         if (message.method === "host/queue/steer") return { type: "rpc/result", id, result: await steerQueued(router.request, params) };
         if (message.method === "host/skills") {
-          const cwd = resolveBrowsePath(mounted(params.cwd), win?.accessRoots() ?? [...browseRoots, defaultCwd], homeDir);
+          const cwd = files ? files.path(params.cwd) : resolveBrowsePath(mounted(params.cwd), win?.accessRoots() ?? [...browseRoots, defaultCwd], homeDir);
           const { data } = await request("skills/list", { cwds: [display(cwd)] });
           const skills = (data[0]?.skills ?? []).filter((skill: any) => skill.enabled)
             .map((skill: any) => ({ name: skill.name, description: skill.shortDescription || skill.description }));
@@ -546,7 +583,7 @@ function createBackend(win: typeof windows) {
         else if (message.method === "host/thread/fork") {
           // Never forward a client-selected rollout path or configuration overrides.
           if (typeof params.threadId !== "string" || !params.threadId) throw new Error("Invalid thread id");
-          const { thread } = await request("thread/fork", { threadId: params.threadId });
+          const { thread } = await router.request("thread/fork", { threadId: params.threadId });
           result = { thread };
         } else result = await router.request(message.method, params);
         if (message.method === "thread/list" && Array.isArray(result.data)) {
@@ -562,7 +599,15 @@ function createBackend(win: typeof windows) {
           }
         }
         recordThreadPathsFromRpc(result);
-        if (message.method === "thread/read" && result.thread?.path && !result.thread.tokenUsage) {
+        if (files && message.method==="thread/read" && result.thread?.path && !result.thread.tokenUsage) {
+          const {id,path}=result.thread;
+          if (typeof path==="string" && path.startsWith(codexSessionsRoot+"/") && path.endsWith(".jsonl")) {
+            void files.tokenUsage(path).then(tokenUsage=>{
+              if(tokenUsage && !shuttingDown && !router.owns(id))
+                broadcast({type:"codex/notification",payload:{method:"thread/tokenUsage/updated",params:{threadId:id,tokenUsage}}});
+            }).catch(()=>{});
+          }
+        } else if (!direct && message.method === "thread/read" && result.thread?.path && !result.thread.tokenUsage) {
           try {
             const path = sessionFile(result.thread.path);
             const usage = path && await readLatestTokenUsage(path);
@@ -605,7 +650,8 @@ function createBackend(win: typeof windows) {
   const clientConfig = {
     historyView:true,
     home: display(homeDir), defaultCwd: display(defaultCwd), reviewRoot: display(reviewRoots[0]), projectless,
-    runtime: win ? "windows" : "wsl",
+    runtime: direct?.target.env.id || (win ? "windows" : "wsl"),
+    ...(direct ? {transport:"codex-proxy"} : {}),
     defaults: {
       permissionMode: process.env.CODEX_WEBUI_DEFAULT_PERMISSION_MODE === "full-access" ? "full-access" : "default",
       model: process.env.CODEX_WEBUI_DEFAULT_MODEL?.trim() || "",
@@ -790,7 +836,7 @@ function createBackend(win: typeof windows) {
       res.end();
       return;
     }
-    if (gateway && url.pathname.startsWith("/api/")) {
+    if (!direct && gateway && url.pathname.startsWith("/api/")) {
       const target = gateway.store.get(url.searchParams.get("runtime") || "");
       if (target) {
         if (url.pathname.startsWith("/api/account") && (req.headers["x-forwarded-for"] || req.headers.forwarded || req.headers["x-real-ip"] ||
@@ -848,7 +894,7 @@ function createBackend(win: typeof windows) {
     }
     if (url.pathname === "/api/health") {
       res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-      res.end(JSON.stringify({ ok: true, codex: connected, version: "0.2.0", apns: agent ? process.env.CODEX_WEBUI_NOTIFY === "true" : !!apns }));
+      res.end(JSON.stringify({ ok: true, codex: connected, transport:clientConfig.transport, version: "0.2.0", apns: agent ? process.env.CODEX_WEBUI_NOTIFY === "true" : !!apns }));
       return;
     }
     if (url.pathname === "/api/config") {
@@ -856,6 +902,8 @@ function createBackend(win: typeof windows) {
       res.end(JSON.stringify(clientConfig));
       return;
     }
+    if (files && !["/api/account","/api/account/avatar","/api/review/patch"].includes(url.pathname))
+      return files.http(req,res,url);
     if (url.pathname === "/api/workspace/context") {
       try {
         const context = readWorkspaceContext(mounted(url.searchParams.get("cwd")), win?.accessRoots() ?? browseRoots);
@@ -1100,7 +1148,7 @@ function createBackend(win: typeof windows) {
           const threadResult = await request("thread/read", { threadId: requestPayload.threadId, includeTurns: false });
           const cwd = threadResult?.thread?.cwd;
           if (typeof cwd !== "string" || !cwd) throw new Error("Thread working directory is unavailable");
-          const result = await applyReviewPatch({ cwd: mounted(cwd), diff: stored.diff, action: requestPayload.action }, reviewRoots);
+          const result = files ? await files.review(cwd,stored.diff,requestPayload.action) : await applyReviewPatch({ cwd: mounted(cwd), diff: stored.diff, action: requestPayload.action }, reviewRoots);
           success = true;
           res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
           res.end(JSON.stringify(result));
@@ -1196,7 +1244,7 @@ function createBackend(win: typeof windows) {
     }
     const url = new URL(req.url || "/", "http://localhost");
     const remote = gateway?.store.get(url.searchParams.get("runtime") || "");
-    if (remote && gateway) { void gateway.upgrade(remote,req,socket,head,url); return; }
+    if (!direct && remote && gateway) { void gateway.upgrade(remote,req,socket,head,url); return; }
     const target = pathname === "/terminal" ? terminalWss : wss;
     target.handleUpgrade(req, socket, head, client => target.emit("connection", client, req));
   }
@@ -1216,9 +1264,9 @@ function createBackend(win: typeof windows) {
     try {
       const url = new URL(req.url || "/terminal", "http://localhost");
       const requested = url.searchParams.get("cwd");
-      const cwd = win ? resolveBrowsePath(mounted(requested), win.accessRoots(), homeDir)
+      const cwd = files ? files.path(requested) : win ? resolveBrowsePath(mounted(requested), win.accessRoots(), homeDir)
         : resolveTerminalCwd(requested, browseRoots, defaultCwd);
-      terminal = (agent ? remoteTerminal : createTerminalSession)({
+      terminal = (files ? files.terminal : agent ? remoteTerminal : createTerminalSession)({
         cwd, windowsShell: win?.shell,
         cols: 100,
         rows: 24,
@@ -1275,7 +1323,8 @@ function createBackend(win: typeof windows) {
     terminalWss.close();
     terminateCodex();
   }
-  return { http, upgrade, startCodex, shutdown, terminateCodex, clientConfig, busy: () => activeTurns.size > 0, running: () => !!codex };
+  return { http, upgrade, startCodex, shutdown, terminateCodex, clientConfig,
+    async connect(){await daemon.ready();return clientConfig}, busy: () => activeTurns.size > 0, running: () => !!codex };
 }
 
 if (agent) {

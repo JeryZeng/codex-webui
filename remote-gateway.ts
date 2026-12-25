@@ -8,7 +8,7 @@ import { gzipSync } from "node:zlib";
 import { join } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { WebSocketServer, WebSocket } from "ws";
-import { nodeCommand, RemoteStore, sshArgs, sshError, type Target } from "./remote-config";
+import { codexCommand, probe, nodeCommand, RemoteStore, sshArgs, sshError, type Target } from "./remote-config";
 
 let bundle: Promise<Buffer> | undefined;
 async function build(root:string) {
@@ -293,15 +293,78 @@ class Link {
   }
 }
 
+export type NativeTarget = {target:Target; home:string; cwd:string; args:string[]};
+type NativeBackend = {
+  connect:()=>Promise<any>;
+  shutdown:()=>void;
+  http:(req:IncomingMessage,res:ServerResponse)=>Promise<any>;
+  upgrade:(req:IncomingMessage,socket:any,head:Buffer)=>void;
+};
+type Factory = (remote:NativeTarget)=>NativeBackend;
+
+// Keep the entire WebUI backend here. On the other end of this SSH pipe
+// only Codex's own proxy talks to its private daemon socket.
+class NativeLink {
+  private backend?:NativeBackend;
+  private opening?:Promise<NativeBackend>;
+  private closed=false;
+  constructor(public target:Target, private create:Factory) {}
+  private async open() {
+    const {server,env}=this.target;
+    const info=await probe(server,codexCommand(env,`
+      "$bin" app-server proxy --help >/dev/null || exit 1
+      printf '%s\n%s\n' "$HOME" "$PWD"
+    `));
+    const [home,cwd]=info.split("\n");
+    if (!home?.startsWith("/") || !cwd?.startsWith("/")) throw Error("无法读取 Codex 远程工作目录");
+    if (this.closed) throw Error("环境已更改");
+    const args=sshArgs(server,codexCommand(env,`
+      if ! test -S "\${CODEX_HOME:-$HOME/.codex}/app-server-control/app-server-control.sock"; then
+        "$bin" app-server daemon start >/dev/null || exit 1
+      fi
+      exec "$bin" app-server proxy
+    `));
+    this.backend=this.create({target:this.target,home,cwd,args});
+    return this.backend;
+  }
+  async connect(){
+    if (this.closed) throw Error("环境已更改");
+    const pending=this.opening??=this.open();
+    let backend;
+    try { backend=await pending; }
+    catch (error) { if(this.opening===pending)this.opening=undefined; throw error; }
+    return backend.connect();
+  }
+  async http(req:IncomingMessage,res:ServerResponse,url:URL){
+    if(!apiPaths.has(url.pathname))return failure(res,"未知接口",404);
+    if(!["GET","POST"].includes(req.method||""))return failure(res,"请求方法不支持",405);
+    try {
+      await this.connect();
+      if(!res.destroyed && !this.closed)await this.backend!.http(req,res);
+      else if(!res.destroyed)failure(res,"环境已更改",409);
+    } catch(error){failure(res,errorText(error))}
+  }
+  upgrade(req:IncomingMessage,socket:any,head:Buffer){
+    if(this.closed || !this.backend)return socket.destroy();
+    this.backend.upgrade(req,socket,head);
+  }
+  close(){this.closed=true;this.backend?.shutdown()}
+}
+
 export class RemoteGateway {
   readonly store = new RemoteStore();
-  private links = new Map<string,Link>();
+  private links = new Map<string,Link|NativeLink>();
   private wss = new WebSocketServer({noServer:true});
-  constructor(private root:string, private apns:any) {}
+  constructor(private root:string, private apns:any, private create:Factory) {}
   link(target:Target) {
     const key = target.env.id;
     let link = this.links.get(key);
-    if (!link) this.links.set(key,link=new Link(target,this.root,this.apns));
+    if (!link) {
+      // Explicit rollback only. A transport error must never create a second writer.
+      const legacy=process.env.CODEX_WEBUI_LEGACY_REMOTE_IDS?.split(",").includes(key);
+      link=legacy ? new Link(target,this.root,this.apns) : new NativeLink(target,this.create);
+      this.links.set(key,link);
+    }
     return link;
   }
   async manage(input:any) {
@@ -317,6 +380,7 @@ export class RemoteGateway {
     try {
       const link = this.link(target);
       await link.connect();
+      if (link instanceof NativeLink) return link.upgrade(req,socket,head);
       if (!socket.destroyed) this.wss.handleUpgrade(req,socket,head,ws => link.socket(ws,url.pathname+url.search));
     } catch { socket.destroy(); }
   }

@@ -138,7 +138,7 @@ export function manageRemotes(updateMenu, select) {
       type(!!env.container);
       field('cwd','工作目录（可选）','默认用户主目录，例如 /workspace');
       field('codex','Codex 可执行文件（可选）','从 PATH 查找，或填写绝对路径');
-      fields.append(node('p','目标环境需要 Node.js 20+ 和已登录的 Codex。首次连接会通过 SSH 启动后台进程。'));
+      fields.append(node('p','通过 SSH 直连已登录的 Codex，需支持 app-server daemon 和 proxy。'));
     } else {
       field('host','主机或 SSH 别名','例如 dev.example.com',true);
       field('user','SSH 用户（可选）','沿用 SSH 配置');

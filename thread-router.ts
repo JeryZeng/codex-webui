@@ -48,7 +48,7 @@ export class ThreadRouter {
   private stopped = false;
 
   constructor(private local: Rpc, private daemon: Daemon, private emit: (message: any, notify: boolean) => void,
-              disconnect: () => void) {
+              disconnect: () => void, private direct = false) {
     daemon.onMessage = message => this.event(message);
     daemon.onDisconnect = () => {
       for (const [id, route] of this.routes) {
@@ -105,7 +105,7 @@ export class ThreadRouter {
     };
     const params = { limit: 50, sortKey: "recency_at", sortDirection: "desc", useStateDbOnly: true };
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const optional = Promise.race([
+    const optional = this.direct ? Promise.resolve([]) : Promise.race([
       loaded((method, args) => this.daemon.request(method, args)).catch(() => []),
       new Promise<string[]>(resolve => { timer = setTimeout(() => resolve([]), 900); }),
     ]).finally(() => clearTimeout(timer));
@@ -193,7 +193,13 @@ export class ThreadRouter {
     const { method, params: p = {} } = message;
     const id = p.threadId ?? p.thread?.id;
     const route = this.routes.get(id);
-    if (!route) return; // Never relay global events or other users' threads.
+    if (!route) {
+      // The direct connection is also our only source of account and list updates.
+      if (this.direct && (/^(account|project)\//.test(method) ||
+          ["thread/name/updated","thread/status/changed","thread/project/updated"].includes(method)))
+        this.emit(message, false);
+      return;
+    }
     // Replayed approvals can arrive before the queue history that identifies
     // their originating client. Resolve ownership before delivering them.
     if (!replay && route.deferred) {
@@ -234,11 +240,11 @@ export class ThreadRouter {
     }
   }
 
-  private join(threadId: string, route: Route) {
+  private join(threadId: string, route: Route, resumeUnloaded = false) {
     if (route.joining) return route.joining;
     clearTimeout(route.idle);
     route.joining = (async () => {
-      if (!await this.loaded(threadId)) {
+      if (!resumeUnloaded && !await this.loaded(threadId)) {
         await this.recover(threadId, route);
         this.forget(threadId, route);
         return null;
@@ -262,8 +268,23 @@ export class ThreadRouter {
     return route.joining;
   }
 
+  private track(id:string, status?:Route["status"]) {
+    const route: Route = { subscribed:!!status, status, messages:new Set(), turns:new Set() };
+    this.routes.set(id, route);
+    this.releaseWhenIdle(id,route);
+    return route;
+  }
+
   private async resume(params: any) {
     const id = params.threadId;
+    if (this.direct) {
+      const route = this.routes.get(id) ?? this.track(id);
+      try { return await this.join(id, route, true); }
+      catch (error) {
+        if (!route.subscribed && !route.messages.size && !route.turns.size) this.forget(id,route);
+        throw error;
+      }
+    }
     const current = this.routes.get(id);
     if (current) {
       try {
@@ -379,6 +400,21 @@ export class ThreadRouter {
     if (method === "thread/resume" && typeof id === "string" && id &&
         params.excludeTurns === true && Object.keys(params).every(k => k === "threadId" || k === "excludeTurns"))
       return this.resume(params);
+    // Direct mode has exactly one writer. Never fall back to a private
+    // stdio child and never retry a submission after an ambiguous failure.
+    if (this.direct) {
+      if (method === "thread/resume") throw new Error("Unsupported resume options");
+      if (id && routedMethods.has(method) && !readMethods.has(method)) {
+        if (!this.routes.get(id)?.subscribed) await this.resume({threadId:id,excludeTurns:true});
+        const route = this.routes.get(id);
+        if (!route?.subscribed) throw new Error("Codex daemon disconnected");
+        return this.remote(route, method, params);
+      }
+      const result = await this.daemon.request(method, params);
+      if (["thread/start","thread/fork"].includes(method) && result.thread?.id && !this.routes.has(result.thread.id))
+        this.track(result.thread.id, result.thread.status || {type:"idle"});
+      return result;
+    }
     if (id && routedMethods.has(method)) {
       const route = this.routes.get(id);
       const submitting = method === "turn/start" || method === "thread/queue/add";

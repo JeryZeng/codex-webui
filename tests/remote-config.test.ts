@@ -2,7 +2,8 @@ import { test, expect, afterEach } from "bun:test";
 import { mkdtempSync, rmSync, statSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { RemoteStore, environmentFields, nodeCommand, serverFields, sshArgs, sshError } from "../remote-config";
+import { NativeFiles, byteRange } from "../remote-files";
+import { codexCommand, RemoteStore, environmentFields, nodeCommand, serverFields, sshArgs, sshError } from "../remote-config";
 
 const dirs:string[] = [];
 afterEach(() => { for (const path of dirs.splice(0)) rmSync(path,{recursive:true,force:true}); });
@@ -67,4 +68,43 @@ test("nested SSH shell quoting preserves literal paths", () => {
   const result = Bun.spawnSync(["sh","-c",cmd]);
   expect(result.exitCode).toBe(0);
   expect(JSON.parse(result.stdout.toString())).toEqual([cwd,codex]);
+});
+
+
+test("direct Codex commands quote the configured executable and cwd without an agent",()=>{
+  const env={id:"", ...environmentFields({name:"Host",cwd:"/tmp",codex:"/bin/echo"})};
+  const line=codexCommand(env,'exec "$bin" app-server proxy');
+  expect(line).not.toContain('node -e');
+  expect(Bun.spawnSync(["sh","-c",line]).stdout.toString().trim()).toBe("app-server proxy");
+  expect(sshArgs({id:"",...serverFields({name:"Test",host:"server"}),environments:[]},"true")).toContain("-C");
+});
+
+test("SSH streaming supports byte ranges without accepting unbounded offsets",()=>{
+  expect(byteRange("bytes=20-39",100)).toEqual({start:20,length:20});
+  expect(byteRange("bytes=80-",100)).toEqual({start:80,length:20});
+  expect(byteRange("bytes=-12",100)).toEqual({start:88,length:12});
+  expect(byteRange("bytes=10-150",100)).toEqual({start:10,length:90});
+  for(const val of ["bytes=-0","bytes=100-","bytes=1-2,4-5","bytes=-","bytes=3-1","bytes=1-2; echo"])
+    expect(byteRange(val,100)).toBeNull();
+});
+
+test("native file views use remote cwd and reject unsafe HTML subresources",async()=>{
+  const files=new NativeFiles({cwd:"/remote/work",home:"/remote/home"} as any,async(method,{path})=>{
+    if(method==="fs/getMetadata")return {isSymlink:path.endsWith("/link"),isFile:true,sizeBytes:3};
+    expect(method).toBe("fs/readFile");
+    expect(path).toBe("/remote/work/site/js/app.js");
+    return {dataBase64:"YWJj"};
+  });
+  expect(files.path("~/dir")).toBe("/remote/home/dir");
+  const read=async(asset:string)=>{
+    let status=0;
+    const res={setHeader(){},writeHead(code:number){status=code},end(){}};
+    const url=new URL("http://localhost/api/files/preview-asset?path=site/index.html");
+    url.searchParams.set("asset",asset);
+    await files.http({method:"GET",headers:{}} as any,res as any,url);
+    return status;
+  };
+  expect(await read("js/app.js")).toBe(200);
+  for(const asset of ["../outside.js","link/app.js","/outside.js",".secret.js","script.sh"])
+    expect(await read(asset)).toBe(404);
 });
