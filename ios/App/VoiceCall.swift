@@ -259,13 +259,25 @@ final class VoiceCall {
         guard !stopped, !ending else { return }
         guard let system else { stop(); return }
         ending = true
-        mic?.isEnabled = false
+        muted = true
+        refreshAudio()
         timeout?.cancel()
         timeout = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(2)) } catch { return }
             self?.stop()
         }
         system.requestEnd()
+    }
+
+    func inputLevel() async -> CGFloat {
+        guard !stopped, !muted, audioReady, let peer else { return 0 }
+        return await withCheckedContinuation { continuation in
+            peer.statistics { report in
+                let source = report.statistics.values.first { $0.type == "media-source" && $0.values["audioLevel"] != nil }
+                let level = (source?.values["audioLevel"] as? NSNumber)?.doubleValue ?? 0
+                continuation.resume(returning: CGFloat(min(1, sqrt(max(0, level) * 3))))
+            }
+        }
     }
 
     private func applySound() {

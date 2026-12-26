@@ -3,22 +3,40 @@ import UIKit
 /// The transparent area passes touches to WebKit, including sidebar swipes.
 @MainActor
 final class VoiceOverlay: UIView {
+    private let card = UIView()
     private let panel = UIVisualEffectView(effect: UIBlurEffect(style: .systemThickMaterial))
-    private let header = UIButton(type: .system)
+    private let header = UIButton(type: .custom)
+    private let badge = UIImageView()
+    private let title = UILabel()
+    private let subtitle = UILabel()
+    private let chevron = UIImageView()
     private let captions = UITextView()
     private let actions = UIStackView()
     private let mic = UIButton(type: .system)
+    private let quickMic = UIButton(type: .system)
     private let speaker = UIButton(type: .system)
+    private let spectrum = VoiceSpectrum()
     private var position: CGPoint?
-    private var expanded = true
+    private var expanded = false
     private weak var call: VoiceCall?
-    private let target: String
-    private var status = "连接中"
+    private var startedAt: TimeInterval?
+    private var clock: Timer?
+    private var muted = false
+    private var silent = false
+    private var live = false
+    private var appOnly = false
+    private let environment: String
+    private let permission: String
+    private var lastText = [String:String]()
 
     init(host: UIView, call: VoiceCall, target: String, open: @escaping () -> Void) {
         self.call = call
-        self.target = target
+        let parts = target.components(separatedBy: " · ")
+        let name = parts.count > 2 ? parts[parts.count - 2] : target
+        permission = parts.count > 2 ? parts.last! : ""
+        environment = parts.count > 2 ? parts.dropLast(2).joined(separator: " · ") : "Codex"
         super.init(frame: .zero)
+        spectrum.call = call
         translatesAutoresizingMaskIntoConstraints = false
         host.addSubview(self)
         let safe = host.safeAreaLayoutGuide
@@ -30,44 +48,100 @@ final class VoiceOverlay: UIView {
             topAnchor.constraint(equalTo: safe.topAnchor), bottom,
             bottomAnchor.constraint(lessThanOrEqualTo: host.keyboardLayoutGuide.topAnchor)
         ])
-        addSubview(panel)
+        addSubview(card)
+        card.layer.shadowColor = UIColor.black.cgColor
+        card.layer.shadowOpacity = 0.2
+        card.layer.shadowRadius = 14
+        card.layer.shadowOffset = CGSize(width: 0, height: 5)
+        card.addSubview(panel)
         panel.clipsToBounds = true
-        panel.layer.cornerRadius = 22
         panel.layer.cornerCurve = .continuous
-        panel.layer.borderWidth = 1
-        panel.layer.borderColor = UIColor.codexBlue.withAlphaComponent(0.45).cgColor
-        panel.contentView.addSubview(header)
-        header.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
-        header.titleLabel?.lineBreakMode = .byTruncatingTail
+        panel.layer.borderWidth = 0.5
+        panel.layer.borderColor = UIColor.systemGray.withAlphaComponent(0.28).cgColor
+        for view in [header, quickMic, captions, actions] { panel.contentView.addSubview(view) }
+        card.addSubview(spectrum)
+        for view in [badge, title, subtitle, chevron] { header.addSubview(view) }
+        badge.backgroundColor = .systemBlue.withAlphaComponent(0.12)
+        badge.tintColor = .codexBlue
+        badge.contentMode = .center
+        badge.layer.cornerRadius = 18
+        badge.image = symbol("waveform", 18)
+        title.font = .systemFont(ofSize: 15, weight: .semibold)
+        title.text = name
+        subtitle.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        subtitle.textColor = .secondaryLabel
+        chevron.tintColor = .tertiaryLabel
+        chevron.contentMode = .center
         header.addAction(UIAction { [weak self] _ in self?.toggle() }, for: .touchUpInside)
         header.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(movePanel)))
-        panel.contentView.addSubview(captions)
-        captions.font = .preferredFont(forTextStyle: .subheadline)
-        captions.backgroundColor = .clear
+        captions.backgroundColor = .secondarySystemFill.withAlphaComponent(0.09)
+        captions.layer.cornerRadius = 15
+        captions.layer.cornerCurve = .continuous
         captions.isEditable = false
-        captions.textContainerInset = UIEdgeInsets(top: 0, left: 9, bottom: 0, right: 9)
-        panel.contentView.addSubview(actions)
+        captions.textContainerInset = UIEdgeInsets(top: 10, left: 7, bottom: 10, right: 7)
         actions.distribution = .fillEqually
+        actions.spacing = 7
         let back = UIButton(type: .system), hang = UIButton(type: .system)
         for button in [mic, speaker, back, hang] { actions.addArrangedSubview(button) }
-        mic.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            self.call?.mute(!self.mic.isSelected)
-        }, for: .touchUpInside)
+        for button in [mic, quickMic] {
+            button.addAction(UIAction { [weak self] _ in
+                guard let self else { return }
+                self.call?.mute(!self.muted)
+            }, for: .touchUpInside)
+        }
         speaker.addAction(UIAction { [weak self] _ in
             guard let self else { return }
-            self.call?.silence(!self.speaker.isSelected)
+            self.call?.silence(!self.silent)
         }, for: .touchUpInside)
-        back.setImage(UIImage(systemName: "bubble.left.and.bubble.right"), for: .normal)
+        style(back, "arrow.uturn.backward", "回对话", .codexBlue)
         back.accessibilityLabel = "回到语音对话"
         back.addAction(UIAction { [weak self] _ in self?.toggle(); open() }, for: .touchUpInside)
-        hang.tintColor = .systemRed
-        hang.setImage(UIImage(systemName: "phone.down.fill"), for: .normal)
-        hang.accessibilityLabel = "挂断语音"
+        style(hang, "phone.down.fill", "挂断", .systemRed, solid: true)
         hang.addAction(UIAction { [weak call] _ in call?.hangUp() }, for: .touchUpInside)
+        refreshControls()
+        refreshHeader()
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    private func symbol(_ name: String, _ size: CGFloat) -> UIImage? {
+        UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: size, weight: .semibold))
+    }
+
+    private func style(_ button: UIButton, _ icon: String, _ label: String, _ color: UIColor, solid: Bool = false) {
+        var config = UIButton.Configuration.plain()
+        config.image = symbol(icon, 17)
+        config.imagePlacement = .top
+        config.imagePadding = 4
+        config.contentInsets = .zero
+        config.background.cornerRadius = 15
+        config.background.backgroundColor = solid ? color : color.withAlphaComponent(0.10)
+        config.baseForegroundColor = solid ? .white : color
+        config.attributedTitle = AttributedString(label, attributes: AttributeContainer().font(.systemFont(ofSize: 12, weight: .medium)))
+        button.configuration = config
+    }
+
+    private func refreshControls() {
+        let icon = muted ? "mic.slash.fill" : "mic.fill"
+        style(mic, icon, muted ? "开麦" : "关麦", muted ? .systemOrange : .label)
+        style(speaker, silent ? "speaker.slash.fill" : "speaker.wave.2.fill",
+              silent ? "放音" : "静音", silent ? .systemOrange : .label)
+        quickMic.setImage(symbol(icon, 17), for: .normal)
+        quickMic.tintColor = muted ? .systemOrange : .codexBlue
+        quickMic.accessibilityLabel = muted ? "打开麦克风" : "关闭麦克风"
+        speaker.accessibilityLabel = silent ? "打开播放声音" : "关闭播放声音"
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        clock?.invalidate()
+        clock = nil
+        if window != nil {
+            clock = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                Task { @MainActor in self?.refreshHeader() }
+            }
+        }
+    }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let result = super.hitTest(point, with: event)
@@ -76,22 +150,37 @@ final class VoiceOverlay: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let w = min(max(0, bounds.width - 16), expanded ? 328 : 228)
-        let h = expanded ? max(90, min(212, bounds.height - 16)) : 44
-        let right = max(8, bounds.width - w - 8)
-        let bottom = max(0, bounds.height - h - 8)
-        let p = position ?? CGPoint(x: right, y: 52)
-        panel.frame = CGRect(x: min(right, max(8, p.x)), y: min(bottom, max(0, p.y)), width: w, height: h)
-        header.frame = CGRect(x: 10, y: 0, width: max(0, w - 20), height: 44)
-        captions.frame = CGRect(x: 0, y: 44, width: w, height: max(0, h - 90))
-        actions.frame = CGRect(x: 0, y: h - 46, width: w, height: 46)
+        let w = min(max(0, bounds.width - 20), expanded ? 336 : 242)
+        let h = expanded ? min(244, max(112, bounds.height - 20)) : 58
+        let dx = max(0, bounds.width - w - 20)
+        let dy = max(0, bounds.height - h - 20)
+        let x = 10 + dx * (position?.x ?? 1)
+        let y = 10 + (position.map { dy * $0.y } ?? min(44, dy))
+        card.frame = CGRect(x: x, y: y, width: w, height: h)
+        panel.frame = card.bounds
+        panel.layer.cornerRadius = expanded ? 26 : 29
+        card.layer.shadowPath = UIBezierPath(roundedRect: card.bounds, cornerRadius: panel.layer.cornerRadius).cgPath
+        let headerWidth = max(0, w - (expanded ? 0 : 48))
+        header.frame = CGRect(x: 0, y: 0, width: headerWidth, height: 58)
+        badge.frame = CGRect(x: 11, y: 11, width: 36, height: 36)
+        title.frame = CGRect(x: 56, y: 9, width: max(0, headerWidth - 84), height: 21)
+        subtitle.frame = CGRect(x: 56, y: 30, width: title.frame.width, height: 18)
+        chevron.frame = CGRect(x: headerWidth - 28, y: 0, width: 24, height: 58)
+        quickMic.frame = CGRect(x: w - 49, y: 6, width: 44, height: 46)
+        quickMic.isHidden = expanded
+        captions.frame = CGRect(x: 12, y: 59, width: max(0, w - 24), height: max(0, h - 139))
+        actions.frame = CGRect(x: 12, y: max(54, h - 71), width: max(0, w - 24), height: min(56, h - 58))
         actions.isHidden = !expanded
-        captions.isHidden = !expanded
+        captions.isHidden = !expanded || h < 174
+        spectrum.frame = CGRect(x: 29, y: h - 16, width: max(0, w - 58), height: 30)
     }
 
     @objc private func movePanel(_ pan: UIPanGestureRecognizer) {
         let offset = pan.translation(in: self)
-        position = CGPoint(x: panel.frame.minX + offset.x, y: panel.frame.minY + offset.y)
+        let dx = max(1, bounds.width - card.bounds.width - 20)
+        let dy = max(1, bounds.height - card.bounds.height - 20)
+        position = CGPoint(x: min(1, max(0, (card.frame.minX + offset.x - 10) / dx)),
+                           y: min(1, max(0, (card.frame.minY + offset.y - 10) / dy)))
         pan.setTranslation(.zero, in: self)
         setNeedsLayout()
     }
@@ -100,32 +189,53 @@ final class VoiceOverlay: UIView {
         expanded.toggle()
         refreshHeader()
         setNeedsLayout()
+        UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.22, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
+            self.layoutIfNeeded()
+        }
     }
 
     private func refreshHeader() {
-        header.setImage(UIImage(systemName: expanded ? "chevron.up" : "waveform"), for: .normal)
-        header.setTitle("  " + status + " · " + target, for: .normal)
+        let seconds = Int(ProcessInfo.processInfo.systemUptime - (startedAt ?? ProcessInfo.processInfo.systemUptime))
+        let time = String(format: "%02d:%02d", seconds / 60, seconds % 60)
+        let status = !live ? "连接中" : (muted ? "已关麦 " : "") + time
+        let mode = appOnly ? "仅应用内控制" : permission
+        subtitle.text = [status, environment, expanded ? mode : ""].filter { !$0.isEmpty }.joined(separator: " · ")
+        chevron.image = symbol(expanded ? "chevron.up" : "chevron.down", 11)
+        header.accessibilityLabel = [title.text, subtitle.text].compactMap { $0 }.joined(separator: "，")
         header.accessibilityHint = expanded ? "收起语音面板" : "展开语音面板"
     }
 
     func update(_ value: VoiceCall.Fields) {
-        let muted = value["muted"] as? Bool == true
-        let silent = value["silent"] as? Bool == true
-        status = value["status"] as? String == "live" ? (muted ? "已关麦" : "通话中") : "连接中"
-        if value["inAppOnly"] as? Bool == true { status += " · 仅应用内控制" }
+        let wasLive = live
+        live = value["status"] as? String == "live"
+        if live && startedAt == nil { startedAt = ProcessInfo.processInfo.systemUptime }
+        appOnly = value["inAppOnly"] as? Bool == true
+        let previousMute = muted, previousSilent = silent
+        muted = value["muted"] as? Bool == true
+        silent = value["silent"] as? Bool == true
+        if previousMute != muted || previousSilent != silent { refreshControls() }
         refreshHeader()
-        mic.isSelected = muted
-        speaker.isSelected = silent
-        mic.accessibilityLabel = muted ? "打开麦克风" : "关闭麦克风"
-        speaker.accessibilityLabel = silent ? "打开声音" : "关闭声音"
-        mic.setImage(UIImage(systemName: muted ? "mic.slash.fill" : "mic.fill"), for: .normal)
-        speaker.setImage(UIImage(systemName: silent ? "speaker.slash.fill" : "speaker.wave.2.fill"), for: .normal)
+        spectrum.listening = live && !muted
         let text = value["captions"] as? [String:String] ?? [:]
-        let lines = [text["user"].map { "我  " + $0 }, text["assistant"].map { "Codex  " + $0 }].compactMap { $0 }
-        let content = lines.isEmpty ? target + "\n挂断后，已经开始的任务会继续运行。" : lines.joined(separator: "\n")
-        if captions.text != content {
-            captions.text = content
-            captions.scrollRangeToVisible(NSRange(location: (content as NSString).length, length: 0))
+        guard text != lastText || wasLive != live || previousMute != muted || captions.text.isEmpty else { return }
+        lastText = text
+        let content = NSMutableAttributedString()
+        for (role, label) in [("user", "我"), ("assistant", "Codex")] {
+            guard let line = text[role], !line.isEmpty else { continue }
+            if content.length > 0 { content.append(NSAttributedString(string: "\n\n")) }
+            content.append(NSAttributedString(string: label + "  ", attributes: [
+                .font: UIFont.systemFont(ofSize: 13, weight: .semibold),
+                .foregroundColor: role == "user" ? UIColor.secondaryLabel : UIColor.codexBlue]))
+            content.append(NSAttributedString(string: line, attributes: [
+                .font: UIFont.systemFont(ofSize: 15), .foregroundColor: UIColor.label]))
         }
+        if content.length == 0 {
+            let hint = muted ? "麦克风已关闭" : (live ? "正在聆听…" : "正在连接语音…")
+            content.append(NSAttributedString(string: hint, attributes: [
+                .font: UIFont.systemFont(ofSize: 15), .foregroundColor: UIColor.secondaryLabel]))
+        }
+        captions.attributedText = content
+        captions.scrollRangeToVisible(NSRange(location: content.length, length: 0))
     }
 }
