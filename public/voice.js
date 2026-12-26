@@ -65,7 +65,8 @@ export function installVoice({rpc, t, toast, runtime, target, available, prepare
   }
   function showPermission() {
     el('Hint').textContent = permissionLabel() + ' · ' + t('Spoken requests can run tasks. Your draft stays unsent.')
-      + (native ? ' ' + t('Voice continues in the background and stays with this chat until you hang up.') : '');
+      + (native ? ' ' + t('Voice continues in the background and stays with this chat until you hang up.')
+        + ' ' + t('The call title and environment may appear on your lock screen.') : '');
   }
   function toggle() {
     if (current?.nativeId) {
@@ -127,6 +128,7 @@ export function installVoice({rpc, t, toast, runtime, target, available, prepare
         call.nativeId = crypto.randomUUID();
         const label = target();
         const ok = await native.postMessage({action:'start', id:call.nativeId, runtime, ...prepared,
+          callTitle:[Array.from(label.title).slice(0,40).join(''), Array.from(label.environment).slice(0,40).join('')].join(' · '),
           target:[label.environment.slice(0,48), label.title.slice(0,96), permissionLabel()].join(' · ')});
         if (ok) nativeState({id:call.nativeId});
         else if (current === call) end('Could not start Codex voice. Check the CLI version, account and thread settings.', true);

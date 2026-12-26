@@ -779,7 +779,9 @@ function useProjectless(){setProjectless();$('#folderDialog').close();startNewTa
 function titleOf(thread) {
   const title = thread.name || agentPath(thread) || thread.agentNickname || thread.preview || '';
   // Recent conversations can contain just the first 240 characters.
-  return ((voiceInputText(title, true) ?? title) || 'Untitled task').replace(/\s+/g,' ').trim().slice(0,110);
+  const spoken = voiceInputText(title, true);
+  if (spoken === '') return t('Voice conversation');
+  return ((spoken ?? title) || 'Untitled task').replace(/\s+/g,' ').trim().slice(0,110);
 }
 function shortPath(path=''){if(windows)return path;const home=state.config.home;return home&&path.startsWith(home)?'~'+path.slice(home.length):path}
 function withSidebarProject(thread){
@@ -1658,6 +1660,7 @@ function scheduleVoiceRefresh() {
     let previous;
     for (const el of root.querySelectorAll('[data-user-turn-id]')) {
       const input = renderedInputs.get(el);
+      if (input?.voice === 'ended') { previous = null; continue; }
       const followup = Boolean(input?.voice === 'followup' && previous?.voice && previous.text === input.text);
       previous = input;
       if (el.classList.contains('voice-continuation') === followup) continue;
@@ -1670,6 +1673,21 @@ function scheduleVoiceRefresh() {
         !followup && el.parentElement === root);
     }
   });
+}
+function renderVoiceEnd(body, transcript) {
+  if (!transcript.length) { body.textContent = t('Voice call ended'); return; }
+  const details = document.createElement('details');
+  details.open = !!body.querySelector('details[open]');
+  const summary = document.createElement('summary');
+  summary.textContent = t('Voice call ended') + ' · ' + t('View transcript');
+  details.append(summary);
+  for (const line of transcript) {
+    const row = document.createElement('p'), name = document.createElement('strong');
+    name.textContent = line.role === 'user' ? t('You') : 'Codex';
+    row.append(name, '  ', line.text);
+    details.append(row);
+  }
+  body.replaceChildren(details);
 }
 function renderMessageTime(node, date, now) {
   const {short,full} = formatMessageTime(date, now, t('Yesterday'));
@@ -1868,7 +1886,25 @@ function upsertItem(item,turnId,root=$('#conversation'),live=true,steering,batch
   }
   if(item.type==='userMessage'){
     if(steering!==undefined&&steering!==(el.parentElement!==root))placeUserMessage(el,turnId,root,steering);
-    const body = el.querySelector('.user-message, .voice-continuation-label'), content = userInputParts(item.content);
+    const body = el.querySelector('.user-message, .voice-continuation-label, .voice-ended-label'), content = userInputParts(item.content);
+    if (content.voice === 'ended') {
+      el.classList.remove('user-turn','voice-continuation');
+      el.classList.add('voice-ended');
+      body.className = 'voice-ended-label';
+      if (JSON.stringify(renderedInputs.get(el)?.transcript) !== JSON.stringify(content.transcript))
+        renderVoiceEnd(body, content.transcript);
+      renderedInputs.set(el, content);
+      historyActions.decorate(el, turnId, content, false);
+      setMessageTime(el, item.startedAtMs ?? item.completedAtMs);
+      if (live) scrollBottom();
+      return el;
+    }
+    if (el.classList.contains('voice-ended')) {
+      el.classList.remove('voice-ended');
+      el.classList.add('user-turn');
+      body.className = 'user-message';
+      renderedInputs.delete(el);
+    }
     if (content.voice || renderedInputs.get(el)?.voice) scheduleVoiceRefresh();
     const reply = parseQuestionReply(content.text);
     if (reply) {

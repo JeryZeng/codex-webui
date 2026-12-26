@@ -29,7 +29,10 @@ try {
     };
   });
   const thread = {id:'chat',cwd:'/tmp',status:{type:'idle'},canAcceptDirectInput:true};
-  let notify;
+  const tail = {id:'tail',type:'userMessage',content:[{type:'text',text:
+    '<realtime_delegation>\n  <source>transcript_tail_flush</source>\n  <input>Internal callback</input>\n' +
+    '  <transcript_delta>user: 说说看\nassistant: &lt;b&gt;好&lt;/b&gt;</transcript_delta>\n</realtime_delegation>'}]};
+  let notify, history = false;
   await page.route('**/api/account', route=>route.fulfill({json:{type:'chatgpt'}}));
   await page.routeWebSocket(/\/ws(?:\?.*)?$/, ws => {
     notify = (method, params) => ws.send(JSON.stringify({type:'codex/notification',payload:{method,params}}));
@@ -39,6 +42,7 @@ try {
       if (method === 'host/voice/start')
         notify('thread/realtime/sdp',{threadId:'chat',sdp:'test-answer'});
       const result = ['thread/start','thread/resume','thread/read'].includes(method) ? {thread:{...thread,turns:[]}} : {data:[]};
+      if (history && method === 'thread/turns/list') result.data = [{id:'end',status:'completed',items:[tail]}];
       ws.send(JSON.stringify({type:'rpc/result',id,result}));
     });
     ws.send(JSON.stringify({type:'bridge/status',status:'connected'}));
@@ -86,6 +90,21 @@ try {
   sendItem('new',spoken('new','user: 开始检查\nassistant: 已完成'));
   await page.waitForSelector('[data-user-turn-id="new"] .user-message');
   assert.equal(await label.count(),1);
+  const checkTail = async () => {
+    const row = page.locator('#conversation .voice-ended');
+    await row.waitFor();
+    assert.equal(await row.locator('details').evaluate(el => el.open),false);
+    assert.equal(await row.locator('.message-actions').count(),0);
+    assert.doesNotMatch(await row.textContent(),/Internal callback|realtime_delegation|transcript_tail_flush/);
+    await row.locator('summary').click();
+    assert.match(await row.innerText(),/说说看/);
+    assert.match(await row.innerText(),/Codex.*<b>好<\/b>/);
+    assert.equal(await row.locator('b').count(),0);
+  };
+  sendItem('end',tail);
+  await checkTail();
+  sendItem('end',tail);
+  await page.waitForFunction(() => document.querySelector('.voice-ended details')?.open);
   await page.click('#voiceMute');
   await page.click('#voiceSound');
   assert.ok(await page.evaluate(() => !track.enabled && document.querySelector('#voiceAudio').muted));
@@ -142,6 +161,8 @@ try {
   assert.equal(actions[0].threadId,'chat');
   assert.equal(actions[0].runtime,'wsl');
   assert.match(actions[0].target,/WSL/);
+  assert.match(actions[0].callTitle,/ · WSL$/);
+  assert.doesNotMatch(actions[0].callTitle,/Full access|完全访问/);
   assert.ok(actions[0].settings);
   assert.equal(await page.inputValue('#prompt'),'native draft');
   assert.equal(await page.evaluate(() => window.captures),0);
@@ -154,10 +175,12 @@ try {
   await page.waitForFunction(() => document.getElementById('voicePanel').hidden);
   assert.deepEqual(actions.map(m => m.action),['start','toggle','toggle']);
   assert.ok(actions.every(m => m.id === active.id));
+  history = true;
   await page.evaluate(() => window.codexMobileOpen({threadId:'chat',voice:true}));
   await page.waitForFunction(() => window.__codexWebuiDebug?.state.config.runtime === 'wsl' &&
     window.__codexWebuiDebug.state.active?.id === 'chat');
   assert.equal(actions.length,3);
+  await checkTail();
   await page.evaluate(id => window.dispatchEvent(new CustomEvent('codex-voice',{detail:{id,status:'ended'}})),active.id);
   active = undefined;
   await mic.click();

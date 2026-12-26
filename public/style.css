@@ -80,6 +80,11 @@ html.mobile-device{--codex-chat-font-size:15px;--codex-chat-code-font-size:14px}
 .assistant-response{min-width:0;color:var(--app-text)}
 .assistant-commentary{color:var(--app-text-secondary)}
 .user-turn{flex-direction:column;align-items:flex-end;gap:4px}
+.voice-ended{display:flex;align-items:baseline;gap:8px;color:var(--app-text-secondary);font-size:14px}
+.voice-ended-label{min-width:0;overflow-wrap:anywhere}
+.voice-ended-label summary{cursor:pointer;padding:6px 0}
+.voice-ended-label p{font-size:1rem;line-height:1.55;white-space:pre-wrap;color:var(--app-text);margin:6px 0}
+.voice-ended-label strong{color:var(--app-text-secondary)}
 .voice-continuation{display:flex;align-items:center;gap:8px;color:var(--app-text-secondary);font-size:12px}
 .voice-continuation-label{display:inline-flex;align-items:center;gap:5px}
 .voice-continuation-label::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor}

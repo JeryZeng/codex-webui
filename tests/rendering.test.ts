@@ -222,3 +222,24 @@ test('voice callbacks need assistant speech after a matching last user line', ()
   expect(parse('assistant: 继续').voice).toBe('request');
   expect(userInputParts([{type:'text',text:'继续'}]).voice).toBeUndefined();
 });
+
+test('a voice tail flush shows the final exchange without the internal instruction', () => {
+  const text = `<realtime_delegation>
+  <source>transcript_tail_flush</source>
+  <input>Internal handoff only</input>
+  <transcript_delta>assistant: Checking
+user： A &amp; B
+next line
+assistant: &lt;b&gt;done&lt;/b&gt;</transcript_delta>
+</realtime_delegation>`;
+  const part = {type:'text',text};
+  expect(userInputParts([part])).toEqual({text:'',images:[],voice:'ended',transcript:[
+    {role:'assistant',text:'Checking'}, {role:'user',text:'A & B\nnext line'}, {role:'assistant',text:'<b>done</b>'},
+  ]});
+  expect(voiceInputText(text.slice(0,84),true)).toBe('');
+  expect(part.text).toBe(text);
+  expect(userInputParts([{type:'text',text:text.replace(/<transcript_delta>.*<\/transcript_delta>/s,'')}]).transcript).toEqual([]);
+  for (const literal of [text + ' example', text.replace('transcript_tail_flush','unknown'), 'example: '+text]) {
+    expect(userInputParts([{type:'text',text:literal}]).text).toBe(literal);
+  }
+});
