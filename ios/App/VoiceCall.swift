@@ -38,8 +38,7 @@ final class VoiceCall {
     private var silent = false
     private var interrupted = false
     private var awaitingPong = false
-    private var captions = [String: String]()
-    private var completed = Set<String>()
+    private var transcript = VoiceTranscript()
     private static weak var owner: VoiceCall?
 
     init(id: String, thread: String, displayName: String, update: @escaping (Fields) -> Void) {
@@ -168,14 +167,8 @@ final class VoiceCall {
                 applySound()
             case "thread/realtime/transcript/delta", "thread/realtime/transcript/done":
                 guard let role = params["role"] as? String, ["user", "assistant"].contains(role) else { return }
-                if method.hasSuffix("/done") {
-                    captions[role] = params["text"] as? String
-                    completed.insert(role)
-                } else {
-                    if completed.remove(role) != nil { captions[role] = "" }
-                    captions[role, default: ""] += params["delta"] as? String ?? ""
-                }
-                captions[role] = String((captions[role] ?? "").suffix(4000))
+                let done = method.hasSuffix("/done")
+                transcript.receive(role: role, text: params[done ? "text" : "delta"] as? String ?? "", done: done)
                 publish()
             case "thread/realtime/closed": stop("Voice disconnected.")
             case "thread/realtime/error": fail()
@@ -292,7 +285,7 @@ final class VoiceCall {
 
     func publish() {
         guard !stopped else { return }
-        update(["id":id, "threadId":thread, "status":active && audioReady ? "live" : "connecting", "inAppOnly":inAppOnly, "muted":muted, "silent":silent, "captions":captions])
+        update(["id":id, "threadId":thread, "status":active && audioReady ? "live" : "connecting", "inAppOnly":inAppOnly, "muted":muted, "silent":silent, "captions":transcript.latest, "lines":transcript.lines])
     }
 
     private func fail() { stop("Voice connection failed. Check WebRTC connectivity and your Codex login.") }

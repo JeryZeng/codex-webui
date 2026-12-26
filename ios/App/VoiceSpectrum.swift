@@ -41,6 +41,29 @@ struct VoiceBands {
     }
 }
 
+// Input callbacks can be shorter than one FFT window, especially on Bluetooth.
+// Accessed only on the serial audio queue.
+private final class SpectrumBuffer {
+    private let analyzer = VoiceBands()
+    private var samples = [Int16]()
+    init() { samples.reserveCapacity(VoiceBands.frames) }
+
+    func append(_ input: UnsafeBufferPointer<Int16>) -> [CGFloat]? {
+        var result: [CGFloat]?
+        var offset = 0
+        while offset < input.count {
+            let end = min(input.count, offset + VoiceBands.frames - samples.count)
+            samples.append(contentsOf: input[offset..<end])
+            if samples.count == VoiceBands.frames {
+                result = samples.withUnsafeBufferPointer { analyzer.analyze($0) }
+                samples.removeAll(keepingCapacity: true)
+            }
+            offset = end
+        }
+        return result
+    }
+}
+
 @MainActor
 final class VoiceSpectrum: UIView {
     private let wave = CAShapeLayer()
@@ -48,6 +71,8 @@ final class VoiceSpectrum: UIView {
     private let processing = DispatchQueue(label: "mobile.voice.spectrum", qos: .userInitiated)
     private var queue: AudioQueueRef?
     private var generation = 0
+    private var lastBuffer: TimeInterval = 0
+    private var lastSignal: TimeInterval = 0
     private var bands = [CGFloat](repeating: 0, count: VoiceBands.count)
     private var fallback: Task<Void, Never>?
     weak var call: VoiceCall?
@@ -63,9 +88,9 @@ final class VoiceSpectrum: UIView {
             layer.addSublayer(line)
         }
         halo.strokeColor = UIColor.systemBlue.withAlphaComponent(0.18).cgColor
-        halo.lineWidth = 6
+        halo.lineWidth = 7
         wave.strokeColor = UIColor(red: 0.17, green: 0.64, blue: 1, alpha: 1).cgColor
-        wave.lineWidth = 1.8
+        wave.lineWidth = 3.5
         wave.shadowColor = UIColor.systemBlue.cgColor
         wave.shadowOffset = .zero
         wave.shadowRadius = 5
@@ -86,20 +111,24 @@ final class VoiceSpectrum: UIView {
         guard listening, window != nil, UIApplication.shared.applicationState == .active else { return stop() }
         guard queue == nil, fallback == nil else { return }
         isHidden = false
+        render()
         let token = generation
         // Observe the already active call. Never change its audio category or route.
         var format = AudioStreamBasicDescription(mSampleRate: VoiceBands.rate, mFormatID: kAudioFormatLinearPCM,
             mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
             mBytesPerPacket: 2, mFramesPerPacket: 1, mBytesPerFrame: 2, mChannelsPerFrame: 1, mBitsPerChannel: 16, mReserved: 0)
-        let analyzer = VoiceBands()
+        let analyzer = SpectrumBuffer()
         var input: AudioQueueRef?
         let result = AudioQueueNewInputWithDispatchQueue(&input, &format, 0, processing) { [weak self] q, buffer, _, _, _ in
             let pcm = buffer.pointee.mAudioData.assumingMemoryBound(to: Int16.self)
             let count = Int(buffer.pointee.mAudioDataByteSize) / 2
-            let values = analyzer.analyze(UnsafeBufferPointer(start: pcm, count: count))
+            let values = analyzer.append(UnsafeBufferPointer(start: pcm, count: count))
             AudioQueueEnqueueBuffer(q, buffer, 0, nil)
+            guard let values else { return }
             Task { @MainActor [weak self] in
                 guard let self, self.generation == token else { return }
+                self.lastBuffer = ProcessInfo.processInfo.systemUptime
+                if values.contains(where: { $0 > 0.01 }) { self.lastSignal = self.lastBuffer }
                 self.drawWave(values)
             }
         }
@@ -110,19 +139,37 @@ final class VoiceSpectrum: UIView {
             guard AudioQueueAllocateBuffer(input, UInt32(VoiceBands.frames * 2), &buffer) == noErr,
                   let buffer, AudioQueueEnqueueBuffer(input, buffer, 0, nil) == noErr else { return useLevel() }
         }
-        if AudioQueueStart(input, nil) != noErr { useLevel() }
+        if AudioQueueStart(input, nil) != noErr { return useLevel() }
+        lastSignal = 0
+        lastBuffer = ProcessInfo.processInfo.systemUptime
+        // Starting successfully does not guarantee callbacks or nonzero samples.
+        fallback = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+                guard let self, self.generation == token else { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                if now - self.lastBuffer > 0.8 { self.useLevel(); return }
+                if now - self.lastSignal > 0.35, let level = await self.call?.inputLevel(),
+                   self.generation == token, level > 0.04, self.lastSignal < now - 0.35 {
+                    self.useLevel()
+                    return
+                }
+            }
+        }
     }
 
-    // Some audio routes allow only WebRTC's input unit. In that case a
-    // single pulse shows its local input level instead of frequency bands.
+    // A single level is displayed as a waveform over time, not fake frequency data.
     private func useLevel() {
         stop()
         isHidden = false
+        render()
         fallback = Task { [weak self] in
             while !Task.isCancelled {
-                guard let level = await self?.call?.inputLevel(), !Task.isCancelled else { return }
-                self?.drawWave(Array(repeating: level, count: VoiceBands.count))
-                try? await Task.sleep(for: .milliseconds(125))
+                guard let level = await self?.call?.inputLevel(), !Task.isCancelled, let self else { return }
+                self.bands.removeFirst()
+                self.bands.append(level)
+                self.render()
+                do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
             }
         }
     }
@@ -156,20 +203,20 @@ final class VoiceSpectrum: UIView {
     }
 
     private func render() {
-        guard !isHidden, bounds.width > 0 else { return }
+        guard !isHidden, bounds.width > 0, bounds.height > 0 else { return }
         let path = UIBezierPath()
-        path.move(to: CGPoint(x: 0, y: bounds.midY))
-        let dx = bounds.width / CGFloat(bands.count + 1)
-        let height: CGFloat = UIAccessibility.isReduceMotionEnabled ? 3 : 11
-        for i in bands.indices {
-            let x = dx * CGFloat(i + 1)
-            let y = height * bands[i] * (i.isMultiple(of: 2) ? 1 : -1)
-            path.addQuadCurve(to: CGPoint(x: x + dx / 2, y: bounds.midY),
-                              controlPoint: CGPoint(x: x, y: bounds.midY + 2*y))
+        let width = bounds.width / CGFloat(bands.count)
+        let range = min(bounds.midY - 2, UIAccessibility.isReduceMotionEnabled ? 4 : 9)
+        for (i, level) in bands.enumerated() {
+            let x = (CGFloat(i) + 0.5) * width
+            let height = 0.8 + range * sqrt(max(0, min(1, level)))
+            path.move(to: CGPoint(x: x, y: bounds.midY - height))
+            path.addLine(to: CGPoint(x: x, y: bounds.midY + height))
         }
-        path.addLine(to: CGPoint(x: bounds.width, y: bounds.midY))
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        wave.frame = bounds
+        halo.frame = bounds
         wave.path = path.cgPath
         halo.path = path.cgPath
         CATransaction.commit()

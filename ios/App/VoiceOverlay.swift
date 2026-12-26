@@ -4,6 +4,7 @@ import UIKit
 @MainActor
 final class VoiceOverlay: UIView {
     private let card = UIView()
+    private let subtitles = VoiceSubtitles()
     private let panel = UIVisualEffectView(effect: UIBlurEffect(style: .systemThickMaterial))
     private let header = UIButton(type: .custom)
     private let badge = UIImageView()
@@ -49,6 +50,9 @@ final class VoiceOverlay: UIView {
             bottomAnchor.constraint(lessThanOrEqualTo: host.keyboardLayoutGuide.topAnchor)
         ])
         addSubview(card)
+        addSubview(subtitles)
+        subtitles.isUserInteractionEnabled = false
+        subtitles.clipsToBounds = true
         card.layer.shadowColor = UIColor.black.cgColor
         card.layer.shadowOpacity = 0.2
         card.layer.shadowRadius = 14
@@ -98,6 +102,7 @@ final class VoiceOverlay: UIView {
         back.addAction(UIAction { [weak self] _ in self?.toggle(); open() }, for: .touchUpInside)
         style(hang, "phone.down.fill", "挂断", .systemRed, solid: true)
         hang.addAction(UIAction { [weak call] _ in call?.hangUp() }, for: .touchUpInside)
+        quickMic.accessibilityIdentifier = "voice.compact.microphone"
         refreshControls()
         refreshHeader()
     }
@@ -123,12 +128,21 @@ final class VoiceOverlay: UIView {
 
     private func refreshControls() {
         let icon = muted ? "mic.slash.fill" : "mic.fill"
-        style(mic, icon, muted ? "开麦" : "关麦", muted ? .systemOrange : .label)
+        let command = muted ? "取消静音" : "静音"
+        style(mic, icon, command, muted ? .systemOrange : .label)
         style(speaker, silent ? "speaker.slash.fill" : "speaker.wave.2.fill",
-              silent ? "放音" : "静音", silent ? .systemOrange : .label)
-        quickMic.setImage(symbol(icon, 17), for: .normal)
-        quickMic.tintColor = muted ? .systemOrange : .codexBlue
-        quickMic.accessibilityLabel = muted ? "打开麦克风" : "关闭麦克风"
+              silent ? "开声音" : "关声音", silent ? .systemOrange : .label)
+        var compact = UIButton.Configuration.tinted()
+        compact.image = symbol(icon, 15)
+        compact.imagePadding = 5
+        compact.attributedTitle = AttributedString(command, attributes: AttributeContainer().font(.systemFont(ofSize: 13, weight: .semibold)))
+        compact.contentInsets = .zero
+        compact.cornerStyle = .capsule
+        compact.baseForegroundColor = muted ? .systemOrange : .codexBlue
+        quickMic.configuration = compact
+        quickMic.accessibilityLabel = "麦克风" + command
+        quickMic.accessibilityValue = muted ? "已静音" : "已开启"
+        mic.accessibilityLabel = quickMic.accessibilityLabel
         speaker.accessibilityLabel = silent ? "打开播放声音" : "关闭播放声音"
     }
 
@@ -150,35 +164,41 @@ final class VoiceOverlay: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let w = min(max(0, bounds.width - 20), expanded ? 336 : 242)
-        let h = expanded ? min(244, max(112, bounds.height - 20)) : 58
+        let w = min(max(0, bounds.width - 20), expanded ? 336 : 292)
+        let showMeter = live && !muted
+        let h = expanded ? min(showMeter ? 258 : 236, max(116, bounds.height - 20)) : (showMeter ? 78 : 58)
+        let meterHeight: CGFloat = showMeter && (!expanded || h >= 146) ? 22 : 0
+        let controlY = max(58, h - meterHeight - 64)
         let dx = max(0, bounds.width - w - 20)
-        let dy = max(0, bounds.height - h - 20)
+        let track = expanded ? 0 : subtitles.display(width: w, available: max(0, bounds.height - h - 27))
+        subtitles.isHidden = track == 0
+        let dy = max(0, bounds.height - h - 20 - (track > 0 ? track + 7 : 0))
         let x = 10 + dx * (position?.x ?? 1)
         let y = 10 + (position.map { dy * $0.y } ?? min(44, dy))
         card.frame = CGRect(x: x, y: y, width: w, height: h)
+        subtitles.frame = CGRect(x: x, y: card.frame.maxY + 7, width: w, height: track)
         panel.frame = card.bounds
-        panel.layer.cornerRadius = expanded ? 26 : 29
+        panel.layer.cornerRadius = expanded ? 26 : 25
         card.layer.shadowPath = UIBezierPath(roundedRect: card.bounds, cornerRadius: panel.layer.cornerRadius).cgPath
-        let headerWidth = max(0, w - (expanded ? 0 : 48))
+        let headerWidth = max(0, w - (expanded ? 0 : 105))
         header.frame = CGRect(x: 0, y: 0, width: headerWidth, height: 58)
         badge.frame = CGRect(x: 11, y: 11, width: 36, height: 36)
         title.frame = CGRect(x: 56, y: 9, width: max(0, headerWidth - 84), height: 21)
         subtitle.frame = CGRect(x: 56, y: 30, width: title.frame.width, height: 18)
         chevron.frame = CGRect(x: headerWidth - 28, y: 0, width: 24, height: 58)
-        quickMic.frame = CGRect(x: w - 49, y: 6, width: 44, height: 46)
+        quickMic.frame = CGRect(x: w - 104, y: 7, width: 94, height: 44)
         quickMic.isHidden = expanded
-        captions.frame = CGRect(x: 12, y: 59, width: max(0, w - 24), height: max(0, h - 139))
-        actions.frame = CGRect(x: 12, y: max(54, h - 71), width: max(0, w - 24), height: min(56, h - 58))
+        captions.frame = CGRect(x: 12, y: 59, width: max(0, w - 24), height: max(0, controlY - 67))
+        actions.frame = CGRect(x: 12, y: controlY, width: max(0, w - 24), height: min(56, h - meterHeight - controlY - 4))
         actions.isHidden = !expanded
-        captions.isHidden = !expanded || h < 174
-        spectrum.frame = CGRect(x: 29, y: h - 16, width: max(0, w - 58), height: 30)
+        captions.isHidden = !expanded || h < 185
+        spectrum.frame = CGRect(x: 24, y: h - meterHeight - 5, width: max(0, w - 48), height: meterHeight)
     }
 
     @objc private func movePanel(_ pan: UIPanGestureRecognizer) {
         let offset = pan.translation(in: self)
         let dx = max(1, bounds.width - card.bounds.width - 20)
-        let dy = max(1, bounds.height - card.bounds.height - 20)
+        let dy = max(1, bounds.height - card.bounds.height - 20 - (subtitles.isHidden ? 0 : subtitles.bounds.height + 7))
         position = CGPoint(x: min(1, max(0, (card.frame.minX + offset.x - 10) / dx)),
                            y: min(1, max(0, (card.frame.minY + offset.y - 10) / dy)))
         pan.setTranslation(.zero, in: self)
@@ -215,8 +235,13 @@ final class VoiceOverlay: UIView {
         muted = value["muted"] as? Bool == true
         silent = value["silent"] as? Bool == true
         if previousMute != muted || previousSilent != silent { refreshControls() }
+        if previousMute != muted || wasLive != live { setNeedsLayout() }
         refreshHeader()
         spectrum.listening = live && !muted
+        if let lines = value["lines"] as? [VoiceLine], lines != subtitles.lines {
+            subtitles.lines = lines
+            setNeedsLayout()
+        }
         let text = value["captions"] as? [String:String] ?? [:]
         guard text != lastText || wasLive != live || previousMute != muted || captions.text.isEmpty else { return }
         lastText = text
