@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 @MainActor
 final class HTMLPreview: NSObject, WKNavigationDelegate {
     let view = UIView()
+    var openLink: ((URL) -> Void)?
     private let web: WKWebView
     private let failure = FailureView()
     private let session: WebSession
@@ -165,6 +166,12 @@ final class HTMLPreview: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler respond: @escaping (WKNavigationActionPolicy) -> Void) {
+        if action.navigationType == .linkActivated, action.sourceFrame.isMainFrame,
+           let url = action.request.url, url.host != base?.host {
+            respond(.cancel)
+            openLink?(url)
+            return
+        }
         guard let url = action.request.url, let base, url.scheme == base.scheme,
               url.host == base.host, url.port == base.port, permitted(url.path)
         else { respond(.cancel); return }

@@ -245,39 +245,10 @@ final class Browser: UIViewController, WKUIDelegate, WKNavigationDelegate {
             self?.progress.progress = Float(page.estimatedProgress)
             self?.progress.isHidden = page.estimatedProgress >= 1
         }
-        let refresh = UIBarButtonItem(systemItem: .refresh, primaryAction: UIAction { [weak self] _ in
+        navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .refresh, primaryAction: UIAction { [weak self] _ in
             self?.reload()
         })
-        navigationItem.rightBarButtonItem = refresh
-        if externalPage != nil {
-            let label = "在 Safari 中打开"
-            let safari = UIBarButtonItem(image: UIImage(systemName: "safari"), primaryAction: UIAction(title: label) { [weak self] _ in
-                self?.openExternalPage()
-            })
-            safari.accessibilityLabel = label
-            navigationItem.rightBarButtonItems = [safari, refresh]
-        }
         reload()
-    }
-
-    // Read the current URL again on tap, including redirects and in-page navigation.
-    private var externalPage: URL? {
-        guard !home, !trusted else { return nil }
-        let url = web.url ?? startURL
-        guard ["http", "https"].contains(url.scheme?.lowercased()),
-              let host = url.host, !host.isEmpty, host != session.origin.host,
-              url.user == nil, url.password == nil else { return nil }
-        return url
-    }
-
-    private func openExternalPage() {
-        guard let url = externalPage else { return }
-        UIApplication.shared.open(url, options: [:]) { [weak self] opened in
-            guard !opened, let self, viewIfLoaded?.window != nil, presentedViewController == nil else { return }
-            let alert = UIAlertController(title: "无法打开网页", message: "请稍后重试。", preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: "好", style: .default))
-            present(alert, animated: true)
-        }
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -385,7 +356,10 @@ final class Browser: UIViewController, WKUIDelegate, WKNavigationDelegate {
                 return
             }
             guard url.path == "/settings" || url.path.hasPrefix("/settings/") else { return }
-        } else if !["http", "https"].contains(url.scheme) { return }
+        } else {
+            LinkViewer.open(url, from: self)
+            return
+        }
         let next = Browser(session: session, url: url)
         next.reconnect = reconnect
         nav.pushViewController(next, animated: true)

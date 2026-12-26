@@ -265,6 +265,10 @@ final class FileViewer: UIViewController, QLPreviewControllerDataSource {
         guard let source, case .remote(let file) = input else { return }
         if mode?.selectedSegmentIndex == 0 && file.isHTML {
             let html = HTMLPreview(session: session, file: file, source: source)
+            html.openLink = { [weak self] url in
+                guard let self else { return }
+                LinkViewer.open(url, from: self)
+            }
             preview = html
             stage.fill(with: html.view)
             html.start()

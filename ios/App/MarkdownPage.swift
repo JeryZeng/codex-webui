@@ -1,6 +1,5 @@
 import UIKit
 import WebKit
-import SafariServices
 
 /// A dedicated reader. It shares the tunnel cookie, but has none of the
 /// conversation WebView's script handlers or access to native drafts.
@@ -86,8 +85,8 @@ final class MarkdownPage: UIViewController, WKNavigationDelegate {
             let viewer = FileViewer(.remote(next), session: session)
             viewer.modalPresentationStyle = .fullScreen
             present(viewer, animated: true)
-        } else if ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
-            present(SFSafariViewController(url: url), animated: true)
+        } else {
+            LinkViewer.open(url, from: self)
         }
     }
 
