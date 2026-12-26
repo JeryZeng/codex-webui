@@ -1,5 +1,6 @@
 import UIKit
 import WebKit
+import AVFoundation
 import WebUITunnel
 import UserNotifications
 import CryptoKit
@@ -163,6 +164,9 @@ final class Browser: UIViewController, WKUIDelegate, WKNavigationDelegate {
         config.ignoresViewportScaleLimits = false
         config.websiteDataStore = trusted ? session.store : .nonPersistent()
         config.allowsInlineMediaPlayback = true
+        if home && trusted {
+            config.userContentController.addUserScript(Self.voiceIntent)
+        }
         let handler = MessageHandler()
         if trusted, let script = Bundle.main.url(forResource: "Bridge", withExtension: "js"),
            let source = try? String(contentsOf: script, encoding: .utf8) {
@@ -394,6 +398,45 @@ final class Browser: UIViewController, WKUIDelegate, WKNavigationDelegate {
             start: body["start"] as? Int ?? 0, end: body["end"] as? Int ?? 0) {
             presentViewer(FileViewer(.remote(file), session: session))
         } else if kind == "page" { route(url) }
+    }
+
+    // Keep the one-use gesture in an isolated world, out of reach of page scripts.
+    private static let voiceIntent = WKUserScript(source: """
+        (() => {
+          let until = 0;
+          document.addEventListener('click', event => {
+            if (event.isTrusted && event.target.closest?.('#voicePanel #voiceStart'))
+              until = performance.now() + 60000;
+          }, true);
+          window.consumeVoiceIntent = () => {
+            const requested = performance.now() < until;
+            until = 0;
+            return requested && !!document.querySelector('#voicePanel[data-state="connecting"]:not([hidden])');
+          };
+        })();
+        """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient)
+
+    func webView(_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin,
+                 initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision {
+        guard type == .microphone, home, trusted, webView === web, frame.isMainFrame,
+              origin.protocol == session.origin.scheme, origin.host == session.origin.host,
+              origin.port == session.origin.port, let url = frame.request.url,
+              session.owns(url), url.path == "/" else { return .prompt }
+
+        func stillOnHome() -> Bool {
+            guard let page = web.url else { return false }
+            return session.tunnel.isActive && session.owns(page) && page.path == "/" &&
+                web.window != nil && navigationController?.topViewController === self
+        }
+        guard stillOnHome() else { return .deny }
+        let requested = await withCheckedContinuation { continuation in
+            webView.evaluateJavaScript("window.consumeVoiceIntent()", in: frame, in: .defaultClient) { result in
+                continuation.resume(returning: (try? result.get() as? Bool) == true)
+            }
+        }
+        guard requested else { return .prompt }
+        guard await AVCaptureDevice.requestAccess(for: .audio), stillOnHome() else { return .deny }
+        return .grant
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
