@@ -126,6 +126,33 @@ try {
   assert.equal(calls.filter(c=>c.method==='host/voice/start').length,2);
   assert.equal(calls.filter(c=>c.method==='host/voice/stop').length,2);
   assert.equal(calls.filter(c=>c.method.startsWith('turn/')).length,0);
+  const fallbackCalls = [];
+  await page.route(url => url.pathname === '/api/rpc', route => {
+    const {id,method} = route.request().postDataJSON();
+    fallbackCalls.push({method, runtime:new URL(route.request().url()).searchParams.get('runtime')});
+    const result = ['thread/start','thread/resume','thread/read'].includes(method)
+      ? {thread:{...thread,turns:[]}} : {data:[]};
+    return route.fulfill({json:{type:'rpc/result',id,result}});
+  });
+  const dropSocket = async () => {
+    await page.evaluate(() => {
+      window.EventSource = class {
+        constructor() {
+          queueMicrotask(() => this.onmessage({data:JSON.stringify({type:'bridge/status',status:'connected'})}));
+        }
+        close() {}
+      };
+      window.__codexWebuiDebug.state.ws.close();
+    });
+    await page.waitForFunction(() => {
+      const state = window.__codexWebuiDebug.state;
+      return state.transport === 'sse' && state.connected && !state.ws;
+    });
+  };
+  await dropSocket();
+  await mic.click();
+  assert.match(await page.textContent('#toast'), /WebSocket/);
+  assert.ok(await page.isHidden('#voicePanel'));
   // Model the App's separate socket and overlay surviving document changes.
   const actions = [];
   let active;
@@ -185,6 +212,20 @@ try {
   active = undefined;
   await mic.click();
   assert.ok(await page.isVisible('#voiceStart'));
+  await page.goto(home + '?runtime=windows');
+  await waitReady();
+  await dropSocket();
+  await page.evaluate(() => window.__codexWebuiDebug.startNewTask());
+  await mic.click();
+  await page.click('#voiceStart');
+  await page.waitForSelector('#voicePanel',{state:'hidden'});
+  assert.equal(actions.length,4);
+  assert.equal(actions[3].action,'start');
+  assert.equal(actions[3].runtime,'windows');
+  assert.equal(actions[3].threadId,'chat');
+  assert.ok(fallbackCalls.some(c=>c.method==='thread/start' && c.runtime==='windows'));
+  assert.ok(!fallbackCalls.some(c=>c.method?.startsWith('host/voice/')));
+  assert.equal(await page.evaluate(() => window.captures),0);
   assert.equal(calls.filter(c=>c.method==='host/voice/start').length,2);
   assert.deepEqual(errors,[]);
   console.log('PASS native call persistence, voice controls, draft preservation, scoped captions, navigation and late permission cleanup');

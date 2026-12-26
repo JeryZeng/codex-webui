@@ -2909,7 +2909,8 @@ const voice = installVoice({
     environment: chatEnvironments().find(env => env.id === runtime)?.label || runtime,
     title: state.active ? titleOf(state.active) : t('New task'),
   }),
-  available:() => state.connected && state.ws?.readyState === WebSocket.OPEN,
+  connected:() => state.connected,
+  socketReady:() => state.ws?.readyState === WebSocket.OPEN,
   permission:() => state.permissionMode + '/' + state.planMode,
   permissionLabel:() => t(state.planMode ? 'Plan mode' : selectedPermission().label),
   async prepare(isCurrent) {

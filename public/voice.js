@@ -1,10 +1,14 @@
 // The owner (browser or iOS) uses its own authenticated WebSocket for signaling
 // and captions. Native handoffs produce the normal thread/turn/item events.
-export function installVoice({rpc, t, toast, runtime, target, available, prepare, permission, permissionLabel}) {
+export function installVoice({rpc, t, toast, runtime, target, connected, socketReady, prepare, permission, permissionLabel}) {
   const el = name => document.getElementById('voice' + name);
   const panel = el('Panel'), audio = el('Audio'), status = el('Status');
   const buttons = document.querySelectorAll('[aria-controls="voicePanel"]');
   const native = window.webkit?.messageHandlers?.codexVoice;
+  // On iOS, preparation can use SSE + HTTP. The App opens its own signaling
+  // socket for the chosen runtime. Browser calls use the page's socket.
+  const available = () => connected() && (Boolean(native) || socketReady());
+  const unavailableMessage = () => native ? 'Connecting to Codex…' : 'Voice requires a connected WebSocket.';
   let current;
   // Changing the viewed thread or reconnecting the page does not move an
   // established native call. Its original thread and permissions stay visible.
@@ -81,7 +85,7 @@ export function installVoice({rpc, t, toast, runtime, target, available, prepare
     if (!window.isSecureContext) return toast(t('Microphone access requires HTTPS or localhost.'), 5000);
     if (!native && (!navigator.mediaDevices?.getUserMedia || !window.RTCPeerConnection))
       return toast(t('This browser does not support voice.'), 5000);
-    if (!available()) return toast(t('Voice requires a connected WebSocket.'), 5000);
+    if (!available()) return toast(t(unavailableMessage()), 5000);
     status.textContent = t('Voice conversation');
     showPermission();
     el('You').textContent = t('You');
@@ -112,7 +116,7 @@ export function installVoice({rpc, t, toast, runtime, target, available, prepare
   }
   async function start() {
     if (current || panel.hidden) return;
-    if (!available()) return end('Voice requires a connected WebSocket.');
+    if (!available()) return end(unavailableMessage());
     const call = current = {permission:permission()};
     panel.dataset.state = 'connecting';
     status.textContent = t('Connecting voice…');
