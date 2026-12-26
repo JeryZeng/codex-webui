@@ -11,6 +11,8 @@ type Call = {
   starting: Promise<void>;
   closing?: Promise<boolean>;
   timer?: ReturnType<typeof setTimeout>;
+  segments: Map<string, string>;
+  transcriptSource: Map<string, "flat" | "item">;
 };
 
 const prefix = "thread/realtime/";
@@ -37,7 +39,8 @@ export class VoiceSessions {
         !sdp.startsWith("v=0") || !/^m=audio /m.test(sdp)) throw Error("Invalid voice offer");
     if (current || [...this.calls.values()].some(c => c.owner === owner)) throw Error("Voice is already in use");
 
-    const call: Call = {owner, target:this.target(threadId), starting:Promise.resolve()};
+    const call: Call = {owner, target:this.target(threadId), starting:Promise.resolve(),
+      segments:new Map(), transcriptSource:new Map()};
     this.calls.set(threadId, call);
     call.starting = (async () => {
       // A native handoff has no turn/start from the browser. Apply the
@@ -93,8 +96,34 @@ export class VoiceSessions {
 
   event(method: string, params: any, shared: boolean) {
     const id = params.threadId, call = this.calls.get(id);
-    const kind = method.slice(prefix.length);
-    if (!call || call.target.shared !== shared || !events.has(kind)) return;
+    let kind = method.slice(prefix.length);
+    if (!call || call.target.shared !== shared) return;
+    // V3 can emit timeline segments instead of flat transcripts. Only expose
+    // spoken text to the owning socket, never frames, handoffs or raw items.
+    if (kind === "item/started" || kind === "item/completed" || kind === "item/transcript/delta") {
+      const delta = kind === "item/transcript/delta", done = kind === "item/completed";
+      const item = params.item;
+      if (!delta && item?.type !== "transcriptSegment") return;
+      const itemId = delta ? params.itemId : item.id;
+      if (typeof itemId !== "string" || !itemId) return;
+      const role = delta ? call.segments.get(itemId) : item.role;
+      if (role !== "user" && role !== "assistant") return;
+      if (done) call.segments.delete(itemId);
+      else if (!delta) {
+        if (call.segments.size >= 32) call.segments.delete(call.segments.keys().next().value!);
+        call.segments.set(itemId, role);
+      }
+      const text = delta ? params.delta : item.text;
+      if (typeof text !== "string" || (!text && !done) || call.transcriptSource.get(role) === "flat") return;
+      call.transcriptSource.set(role, "item");
+      kind = done ? "transcript/done" : "transcript/delta";
+      method = prefix + kind;
+      params = {threadId:id, role, itemId, [done ? "text" : "delta"]:text};
+    } else if (kind === "transcript/delta" || kind === "transcript/done") {
+      if (call.transcriptSource.get(params.role) === "item") return;
+      if (params.role === "user" || params.role === "assistant") call.transcriptSource.set(params.role, "flat");
+    }
+    if (!events.has(kind)) return;
     if (kind === "closed") this.release(id, call);
     if (call.closing || call.owner.readyState !== 1) return;
     const payload = {method, params: kind === "error" ? {threadId:id} : params};

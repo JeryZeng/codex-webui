@@ -72,3 +72,28 @@ test("disconnect during preparation never starts the microphone session", async 
   expect(releases()).toBe(1);
   await sessions.handle(socket().owner,start,offer);
 });
+test("V3 timeline captions stream to the owner without duplicate legacy events or handoff data", async () => {
+  const {sessions} = fixture(), a = socket(), b = socket();
+  await sessions.handle(a.owner,start,offer);
+  await sessions.handle(b.owner,start,{...offer,threadId:"beta"});
+  const send = (kind:string, params:any, shared=false) =>
+    sessions.event("thread/realtime/"+kind,{threadId:"alpha",...params},shared);
+  const item = {type:"transcriptSegment",role:"user",id:"u",text:"",extra:"hidden"};
+  send("item/started",{item},true);
+  send("item/transcript/delta",{itemId:"u",delta:"ignored"});
+  send("item/started",{item:{...item,type:"turnInputAccepted",text:"private"}});
+  send("item/started",{item});
+  send("item/transcript/delta",{itemId:"u",delta:"你"});
+  send("transcript/delta",{role:"user",delta:"你"});
+  send("item/completed",{item:{...item,text:"你好"}});
+  send("transcript/done",{role:"user",text:"你好"});
+  send("item/transcript/delta",{itemId:"u",delta:"late"});
+  send("transcript/done",{role:"assistant",text:"好"});
+  send("item/completed",{item:{...item,id:"a",role:"assistant",text:"好"}});
+  expect(a.received).toEqual([
+    {method:"thread/realtime/transcript/delta",params:{threadId:"alpha",role:"user",itemId:"u",delta:"你"}},
+    {method:"thread/realtime/transcript/done",params:{threadId:"alpha",role:"user",itemId:"u",text:"你好"}},
+    {method:"thread/realtime/transcript/done",params:{threadId:"alpha",role:"assistant",text:"好"}},
+  ]);
+  expect(b.received).toEqual([]);
+});
