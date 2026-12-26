@@ -1,4 +1,5 @@
 import type { WebSocket } from "ws";
+import { voiceHandoff } from "./public/voice-handoff.js";
 
 type Target = {
   shared: boolean;
@@ -17,6 +18,66 @@ type Call = {
 
 const prefix = "thread/realtime/";
 const events = new Set(["sdp", "transcript/delta", "transcript/done", "error", "closed"]);
+
+type VoiceItem = {role: "user" | "assistant"; text: string};
+
+// Keep history scoped to the same writer and thread as the upcoming call.
+// Only use visible dialogue, never raw tool events, settings or delegated instructions.
+function dialogueForItem(item: any): VoiceItem[] {
+  if (item.type === "agentMessage" && (!item.phase || item.phase === "final_answer")) {
+    return [{role:"assistant", text:item.text}];
+  }
+  if (item.type !== "userMessage") return [];
+  const text = (item.content ?? []).filter((part: any) => part.type === "text")
+    .map((part: any) => part.text).join("\n").trim();
+  if (text.startsWith("<send_user_message_question_reply>")) return [];
+  if (!text.startsWith("<realtime_delegation>")) return [{role:"user", text}];
+  const spoken = voiceHandoff(text);
+  if (!spoken) return [];
+  if (spoken.voice === "ended") return spoken.transcript ?? [];
+  return [{role:"user", text:spoken.text}];
+}
+
+function recentDialogue(turns: any[]): VoiceItem[] {
+  const items: VoiceItem[] = [];
+  let remaining = 4000;
+  for (const turn of turns.slice(0, 4)) {
+    const dialogue: VoiceItem[] = (turn.items ?? []).flatMap(dialogueForItem);
+    for (const item of dialogue.reverse()) {
+      const role = item.role;
+      let text = item.text;
+      if (!text?.trim()) continue;
+      if (remaining < 96 || items.length >= 12) return items;
+      const limit = Math.min(1500, remaining);
+      text = text.trim();
+      if (Buffer.byteLength(text) > limit) {
+        // UTF-8 boundaries must survive truncation, including emoji.
+        const bytes = Buffer.from(text.slice(0, limit));
+        let end = limit - 3;
+        while ((bytes[end] & 0xc0) === 0x80) end--;
+        text = bytes.toString("utf8", 0, end) + "…";
+      }
+      if (items[0]?.role === role && items[0].text === text) continue;
+      remaining -= Buffer.byteLength(text);
+      items.unshift({role,text});
+    }
+  }
+  return items;
+}
+
+async function voiceContext(target: Target, threadId: string) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const page = await Promise.race([
+      target.request("thread/turns/list", {threadId, limit:4, sortDirection:"desc", itemsView:"summary", deferImages:true}),
+      new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 1800); }),
+    ]);
+    return recentDialogue(page?.data ?? []);
+  } catch {
+    // A new or older thread may not support paged history yet.
+    return [];
+  } finally { clearTimeout(timer); }
+}
 
 // Native SDP and transcript notifications only carry a thread ID. Keep that
 // thread reserved through shutdown so a second tab cannot inherit a call.
@@ -49,8 +110,11 @@ export class VoiceSessions {
       await call.target.request("thread/settings/update", {threadId, model, effort, serviceTier,
         permissions, approvalPolicy, approvalsReviewer, sandboxPolicy, collaborationMode});
       if (this.calls.get(threadId) !== call || call.closing || owner.readyState !== 1) throw Error("Cancelled");
+      const initialItems = await voiceContext(call.target, threadId);
+      if (this.calls.get(threadId) !== call || call.closing || owner.readyState !== 1) throw Error("Cancelled");
       await call.target.request(prefix + "start", {
         threadId, version:"v3", transport:{type:"webrtc", sdp}, outputModality:"audio",
+        includeStartupContext:false, ...(initialItems.length ? {initialItems} : {}),
         clientManagedHandoffs:false, codexResponseHandoffMode:"commentary",
         flushTranscriptTailOnSessionEnd:false,
       });
