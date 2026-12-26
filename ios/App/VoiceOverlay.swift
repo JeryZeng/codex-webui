@@ -15,6 +15,7 @@ final class VoiceOverlay: UIView {
     private let actions = UIStackView()
     private let mic = UIButton(type: .system)
     private let quickMic = UIButton(type: .system)
+    private let quickHang = UIButton(type: .system)
     private let speaker = UIButton(type: .system)
     private let spectrum = VoiceSpectrum()
     private var position: CGPoint?
@@ -61,7 +62,7 @@ final class VoiceOverlay: UIView {
         panel.layer.cornerCurve = .continuous
         panel.layer.borderWidth = 0.5
         panel.layer.borderColor = UIColor.systemGray.withAlphaComponent(0.28).cgColor
-        for view in [header, quickMic, captions, actions] { panel.contentView.addSubview(view) }
+        for view in [header, quickMic, quickHang, captions, actions] { panel.contentView.addSubview(view) }
         panel.contentView.insertSubview(spectrum, at: 0)
         for view in [badge, title, subtitle, chevron] { header.addSubview(view) }
         badge.backgroundColor = .systemBlue.withAlphaComponent(0.12)
@@ -100,7 +101,18 @@ final class VoiceOverlay: UIView {
         back.accessibilityLabel = "回到语音对话"
         back.addAction(UIAction { [weak self] _ in self?.toggle(); open() }, for: .touchUpInside)
         style(hang, "phone.down.fill", "挂断", .systemRed, solid: true)
-        hang.addAction(UIAction { [weak call] _ in call?.hangUp() }, for: .touchUpInside)
+        var end = UIButton.Configuration.filled()
+        end.image = symbol("phone.down.fill", 18)
+        end.baseBackgroundColor = .systemRed
+        end.baseForegroundColor = .white
+        end.cornerStyle = .capsule
+        end.contentInsets = .zero
+        quickHang.configuration = end
+        quickHang.accessibilityLabel = "挂断"
+        quickHang.accessibilityIdentifier = "voice.compact.hangup"
+        for button in [hang, quickHang] {
+            button.addAction(UIAction { [weak call] _ in call?.hangUp() }, for: .touchUpInside)
+        }
         quickMic.accessibilityIdentifier = "voice.compact.microphone"
         refreshControls()
         refreshHeader()
@@ -132,9 +144,7 @@ final class VoiceOverlay: UIView {
         style(speaker, silent ? "speaker.slash.fill" : "speaker.wave.2.fill",
               silent ? "开声音" : "关声音", silent ? .systemOrange : .label)
         var compact = UIButton.Configuration.tinted()
-        compact.image = symbol(icon, 15)
-        compact.imagePadding = 5
-        compact.attributedTitle = AttributedString(command, attributes: AttributeContainer().font(.systemFont(ofSize: 13, weight: .semibold)))
+        compact.image = symbol(icon, 18)
         compact.contentInsets = .zero
         compact.cornerStyle = .capsule
         compact.baseForegroundColor = muted ? .systemOrange : .codexBlue
@@ -177,14 +187,19 @@ final class VoiceOverlay: UIView {
         panel.frame = card.bounds
         panel.layer.cornerRadius = expanded ? 26 : 25
         card.layer.shadowPath = UIBezierPath(roundedRect: card.bounds, cornerRadius: panel.layer.cornerRadius).cgPath
-        let headerWidth = max(0, w - (expanded ? 0 : 105))
-        header.frame = CGRect(x: 0, y: 0, width: headerWidth, height: 58)
+        let inset: CGFloat = expanded ? 0 : 54
+        let headerWidth = max(0, w - 2 * inset)
+        header.frame = CGRect(x: inset, y: 0, width: headerWidth, height: 58)
+        badge.isHidden = !expanded
         badge.frame = CGRect(x: 11, y: 11, width: 36, height: 36)
-        title.frame = CGRect(x: 56, y: 9, width: max(0, headerWidth - 84), height: 21)
-        subtitle.frame = CGRect(x: 56, y: 30, width: title.frame.width, height: 18)
+        let textX: CGFloat = expanded ? 56 : 6
+        title.frame = CGRect(x: textX, y: 9, width: max(0, headerWidth - textX - 28), height: 21)
+        subtitle.frame = CGRect(x: textX, y: 30, width: title.frame.width, height: 18)
         chevron.frame = CGRect(x: headerWidth - 28, y: 0, width: 24, height: 58)
-        quickMic.frame = CGRect(x: w - 104, y: 7, width: 94, height: 44)
+        quickMic.frame = CGRect(x: 7, y: 7, width: 44, height: 44)
+        quickHang.frame = CGRect(x: w - 51, y: 7, width: 44, height: 44)
         quickMic.isHidden = expanded
+        quickHang.isHidden = expanded
         captions.frame = CGRect(x: 12, y: 59, width: max(0, w - 24), height: max(0, controlY - 67))
         actions.frame = CGRect(x: 12, y: controlY, width: max(0, w - 24), height: min(56, h - controlY - 4))
         actions.isHidden = !expanded

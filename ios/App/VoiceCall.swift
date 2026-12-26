@@ -38,6 +38,7 @@ final class VoiceCall {
     let outputSamples = VoiceSamples()
     private var playback: RTCAudioTrack?
     private var mic: RTCAudioTrack?
+    private var micSender: RTCRtpSender?
     private var channel: RTCDataChannel?
     private var timeout, outage, receiveTask, heartbeat: Task<Void, Never>?
     private var observers = [NSObjectProtocol]()
@@ -110,9 +111,10 @@ final class VoiceCall {
             let mic = factory.audioTrack(with: factory.audioSource(with: constraints), trackId: "microphone")
             mic.isEnabled = false
             self.mic = mic
-            guard peer.add(mic, streamIds: ["voice"]) != nil,
+            guard let sender = peer.add(mic, streamIds: ["voice"]),
                   let channel = peer.dataChannel(forLabel: "oai-events", configuration: RTCDataChannelConfiguration())
             else { return fail() }
+            micSender = sender
             self.channel = channel
             channel.delegate = events
             let offer = try await peer.offer(for: constraints)
@@ -243,6 +245,19 @@ final class VoiceCall {
         })
     }
 
+    // Scoped to the microphone sender. Some system audio routes do not
+    // deliver usable samples to the optional capture postprocessor.
+    func readMicLevel(_ receive: @escaping @MainActor (Double?) -> Void) {
+        guard let peer, let micSender, mic?.isEnabled == true else { return receive(nil) }
+        peer.statistics(for: micSender) { report in
+            let source = report.statistics.values.first {
+                $0.type == "media-source" && $0.values["kind"] as? String == "audio"
+            }
+            let level = (source?.values["audioLevel"] as? NSNumber)?.doubleValue
+            Task { @MainActor in receive(level) }
+        }
+    }
+
     private func refreshAudio() {
         if active && audioReady { timeout?.cancel() }
         mic?.isEnabled = active && audioReady && !muted && !interrupted && !ending && !stopped
@@ -318,6 +333,7 @@ final class VoiceCall {
         peer?.delegate = nil
         channel?.close()
         peer?.close()
+        micSender = nil
         mic = nil
         channel = nil
         peer = nil

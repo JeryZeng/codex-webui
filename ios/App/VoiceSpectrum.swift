@@ -131,6 +131,10 @@ final class VoiceSpectrum: UIView {
     weak var call: VoiceCall?
     private var sources = [false, false]
     private var foreground = true
+    private var micHistory = [CGFloat](repeating: 0, count: VoiceBands.count)
+    private var lastSignal: TimeInterval = 0
+    private var lastPoll: TimeInterval = 0
+    private var pendingPoll: UUID?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -162,6 +166,7 @@ final class VoiceSpectrum: UIView {
 
     private func refresh() {
         let visible = foreground && window != nil
+        if !visible || !sources[0] { clearMeter() }
         call?.inputSamples.setEnabled(visible && sources[0])
         call?.outputSamples.setEnabled(visible && sources[1])
         for i in sources.indices where !visible || !sources[i] {
@@ -182,10 +187,44 @@ final class VoiceSpectrum: UIView {
         setNeedsLayout()
     }
 
+    private func clearMeter() {
+        pendingPoll = nil
+        lastPoll = 0
+        micHistory = [CGFloat](repeating: 0, count: VoiceBands.count)
+    }
+
+    // Prefer measured frequency bands. With no PCM signal, show an actual
+    // rolling level history instead of synthesizing frequencies or opening
+    // another recording session. Never accept a callback from before mute.
+    private func micBands(_ bands: [CGFloat], call: VoiceCall) -> [CGFloat] {
+        let now = ProcessInfo.processInfo.systemUptime
+        if bands.contains(where: { $0 > 0.01 }) {
+            if lastPoll != 0 { clearMeter() }
+            lastSignal = now
+            return bands
+        }
+        guard now - lastSignal >= 0.25 else { return bands }
+        if now - lastPoll >= 0.12 && (pendingPoll == nil || now - lastPoll >= 1) {
+            let ticket = UUID()
+            pendingPoll = ticket
+            lastPoll = now
+            call.readMicLevel { [weak self] level in
+                guard let self, pendingPoll == ticket else { return }
+                pendingPoll = nil
+                let value = level ?? 0
+                let db = value.isFinite && value > 0 ? 20 * log10(value) : -72
+                micHistory.removeFirst()
+                micHistory.append(CGFloat(min(1, max(0, (db + 72) / 60))))
+            }
+        }
+        return micHistory
+    }
+
     private func tick() {
         guard let call else { return }
         for i in sources.indices where sources[i] {
-            let bands = analyzer.levels(i == 0 ? call.inputSamples : call.outputSamples)
+            let bands = i == 0 ? micBands(analyzer.levels(call.inputSamples), call: call)
+                               : analyzer.levels(call.outputSamples)
             for j in heights[i].indices {
                 let level = bands.isEmpty ? 0 : bands[j]
                 let speed: CGFloat = level > heights[i][j] ? 0.75 : 0.28
