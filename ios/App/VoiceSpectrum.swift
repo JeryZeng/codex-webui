@@ -125,6 +125,8 @@ struct VoiceBands {
 @MainActor
 final class VoiceSpectrum: UIView {
     private let bars = [CAShapeLayer(), CAShapeLayer()]
+    private let fills = [CAGradientLayer(), CAGradientLayer()]
+    private let glints = [CAGradientLayer(), CAGradientLayer()]
     private let analyzer = VoiceBands()
     private var heights = Array(repeating: [CGFloat](repeating: 0, count: VoiceBands.count), count: 2)
     private var timer: Timer?
@@ -141,8 +143,20 @@ final class VoiceSpectrum: UIView {
         isUserInteractionEnabled = false
         clipsToBounds = true
         for (index, bar) in bars.enumerated() {
-            bar.fillColor = (index == 0 ? UIColor.systemBlue : UIColor.systemPurple).withAlphaComponent(0.38).cgColor
-            layer.addSublayer(bar)
+            let fill = fills[index], glint = glints[index]
+            let base = index == 0 ? UIColor.systemBlue : UIColor.systemIndigo
+            let tip = index == 0 ? UIColor.systemCyan : UIColor.systemPurple
+            fill.colors = [tip.withAlphaComponent(0.24).cgColor, tip.withAlphaComponent(0.48).cgColor,
+                           base.withAlphaComponent(0.63).cgColor]
+            fill.locations = [0, 0.58, 1]
+            fill.mask = bar
+            bar.fillColor = UIColor.white.cgColor
+            let clear = UIColor.white.withAlphaComponent(0).cgColor
+            glint.colors = [clear, UIColor.white.withAlphaComponent(0.58).cgColor, clear]
+            glint.startPoint = CGPoint(x: 0, y: 0.45)
+            glint.endPoint = CGPoint(x: 1, y: 0.55)
+            fill.addSublayer(glint)
+            layer.addSublayer(fill)
         }
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(resume), name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -172,6 +186,7 @@ final class VoiceSpectrum: UIView {
         for i in sources.indices where !visible || !sources[i] {
             heights[i] = [CGFloat](repeating: 0, count: VoiceBands.count)
             bars[i].path = nil
+            fills[i].isHidden = true
         }
         isHidden = !visible || !sources.contains(true)
         if isHidden {
@@ -227,7 +242,7 @@ final class VoiceSpectrum: UIView {
                                : analyzer.levels(call.outputSamples)
             for j in heights[i].indices {
                 let level = bands.isEmpty ? 0 : bands[j]
-                let speed: CGFloat = level > heights[i][j] ? 0.75 : 0.28
+                let speed: CGFloat = level > heights[i][j] ? 0.58 : 0.26
                 heights[i][j] += speed * (level - heights[i][j])
             }
         }
@@ -243,19 +258,31 @@ final class VoiceSpectrum: UIView {
         guard !isHidden, bounds.width > 16, bounds.height > 1 else { return }
         let width = (bounds.width - 8) / 2
         let pitch = width / CGFloat(VoiceBands.count)
-        let range = UIAccessibility.isReduceMotionEnabled ? bounds.height * 0.5 : bounds.height - 1
+        let reduceMotion = UIAccessibility.isReduceMotionEnabled
+        let range = reduceMotion ? bounds.height * 0.5 : bounds.height - 1
+        let phase = CGFloat((CACurrentMediaTime() / 1.85).truncatingRemainder(dividingBy: 1))
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for i in sources.indices where sources[i] {
             let path = UIBezierPath()
             for (j, level) in heights[i].enumerated() {
                 let height = 1 + range * sqrt(level)
-                let rect = CGRect(x: CGFloat(j) * pitch + pitch * 0.14, y: bounds.height - height,
-                                  width: pitch * 0.72, height: height)
-                path.append(UIBezierPath(roundedRect: rect, byRoundingCorners: [.topLeft,.topRight],
-                                         cornerRadii: CGSize(width: 1, height: 1)))
+                let rect = CGRect(x: (CGFloat(j) + 0.19) * pitch, y: bounds.height - height,
+                                  width: pitch * 0.62, height: height)
+                path.append(UIBezierPath(roundedRect: rect, cornerRadius: min(rect.width, height) / 2))
             }
-            bars[i].frame = CGRect(x: CGFloat(i) * (width + 8), y: 0, width: width, height: bounds.height)
+            // Light moves outward from the center, clipped to live bars only.
+            // The same display timer drives both effects and stops in background.
+            let fill = fills[i], glint = glints[i]
+            let energy = sqrt(heights[i].max() ?? 0)
+            fill.frame = CGRect(x: CGFloat(i) * (width + 8), y: 0, width: width, height: bounds.height)
+            fill.isHidden = false
+            fill.opacity = Float(min(1, 0.32 + energy))
+            let beam = width * 0.42
+            let travel = (i == 0 ? 1 - phase : phase) * (width + beam)
+            glint.frame = CGRect(x: travel - beam, y: 0, width: beam, height: bounds.height)
+            glint.opacity = reduceMotion ? 0 : Float(energy)
+            bars[i].frame = fill.bounds
             bars[i].path = path.cgPath
         }
         CATransaction.commit()
