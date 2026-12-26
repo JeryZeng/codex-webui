@@ -68,6 +68,11 @@ private final class MessageHandler: NSObject, WKScriptMessageHandler, WKScriptMe
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage,
                                replyHandler: @escaping (Any?, String?) -> Void) {
+        if message.name == "codexVoice" {
+            guard let browser else { replyHandler(nil, "Unavailable"); return }
+            Task { @MainActor in replyHandler(await browser.handleVoice(message), nil) }
+            return
+        }
         guard let destination = browser?.draftDestination(message),
               let body = message.body as? [String: Any], let key = body["key"] as? String,
               key.hasPrefix("thread:") || key.hasPrefix("new:"),
@@ -141,6 +146,11 @@ final class Browser: UIViewController, WKUIDelegate, WKNavigationDelegate {
     private let home: Bool
     private let trusted: Bool
     private let web: ConversationWebView
+    private var voice: VoiceCall?
+    private var pendingVoice: String?
+    private var overlay: VoiceOverlay?
+    private var lastVoiceUpdate: VoiceCall.Fields?
+
     private let failure = FailureView()
     private let progress = UIProgressView(progressViewStyle: .bar)
     private var observation: NSKeyValueObservation?
@@ -168,6 +178,9 @@ final class Browser: UIViewController, WKUIDelegate, WKNavigationDelegate {
             config.userContentController.addUserScript(Self.voiceIntent)
         }
         let handler = MessageHandler()
+        if home && trusted {
+            config.userContentController.addScriptMessageHandler(handler, contentWorld: .page, name: "codexVoice")
+        }
         if trusted, let script = Bundle.main.url(forResource: "Bridge", withExtension: "js"),
            let source = try? String(contentsOf: script, encoding: .utf8) {
             config.userContentController.add(handler, name: "mobile")
@@ -316,6 +329,8 @@ final class Browser: UIViewController, WKUIDelegate, WKNavigationDelegate {
     }
 
     private func fail(_ message: String) {
+        pendingVoice = nil
+        if !session.tunnel.isActive { stopVoice() }
         cancelRoute()
         progress.isHidden = true
         failure.show(message) { [weak self] in self?.reload() }
@@ -416,6 +431,94 @@ final class Browser: UIViewController, WKUIDelegate, WKNavigationDelegate {
         })();
         """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient)
 
+    private func consumeVoiceIntent(_ frame: WKFrameInfo) async -> Bool {
+        await withCheckedContinuation { continuation in
+            web.evaluateJavaScript("window.consumeVoiceIntent()", in: frame, in: .defaultClient) { result in
+                continuation.resume(returning: (try? result.get() as? Bool) == true)
+            }
+        }
+    }
+
+    func stopVoice() {
+        pendingVoice = nil
+        voice?.stop()
+        voice = nil
+    }
+
+    override func didMove(toParent parent: UIViewController?) {
+        super.didMove(toParent: parent)
+        if parent == nil { stopVoice() }
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        // An environment switch reloads the document, not the native call.
+        pendingVoice = nil
+    }
+
+    private func voiceUpdate(_ snapshot: VoiceCall.Fields) {
+        let ended = snapshot["status"] as? String == "ended"
+        if ended {
+            overlay?.removeFromSuperview()
+            overlay = nil
+            voice = nil
+        } else {
+            overlay?.update(snapshot)
+            if lastVoiceUpdate != nil { return }
+        }
+        // Keep captions and call controls native, even when browsing a different server.
+        let value = snapshot.filter { ["id", "status", "error"].contains($0.key) }
+        lastVoiceUpdate = value
+        guard UIApplication.shared.applicationState == .active,
+              let page = web.url, session.owns(page), page.path == "/" else { return }
+        web.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('codex-voice', {detail: state}))",
+                                arguments: ["state":value], in: nil, in: .page, completionHandler: nil)
+    }
+
+    fileprivate func handleVoice(_ message: WKScriptMessage) async -> Any {
+        guard draftDestination(message) != nil, let page = web.url, session.owns(page), page.path == "/",
+              let body = message.body as? VoiceCall.Fields, let action = body["action"] as? String else { return false }
+        if action == "sync" { return lastVoiceUpdate ?? [:] }
+        guard let id = body["id"] as? String, UUID(uuidString: id) != nil else { return false }
+        if action == "stop" {
+            if voice?.id == id || pendingVoice == id { stopVoice() }
+            return true
+        }
+        if action == "toggle", voice?.id == id {
+            overlay?.toggle()
+            return true
+        }
+        guard action == "start" else { return false }
+        let runtime = URLComponents(url: page, resolvingAgainstBaseURL: false)?.queryItems?
+            .first(where: { $0.name == "runtime" })?.value ?? "wsl"
+        guard voice == nil, pendingVoice == nil, body["runtime"] as? String == runtime,
+              ["wsl", "windows"].contains(runtime) || runtime.range(of: "^r[0-9a-f]{20}$", options: .regularExpression) != nil,
+              let thread = body["threadId"] as? String, !thread.isEmpty, thread.count <= 256,
+              let label = body["target"] as? String,
+              let settings = body["settings"] as? VoiceCall.Fields, JSONSerialization.isValidJSONObject(settings)
+        else { return false }
+        pendingVoice = id
+        let requested = await consumeVoiceIntent(message.frameInfo)
+        guard pendingVoice == id else { return false }
+        pendingVoice = nil
+        guard requested, web.url == page, web.window != nil, navigationController?.topViewController === self,
+              UIApplication.shared.applicationState == .active, session.tunnel.isActive else { return false }
+        lastVoiceUpdate = nil
+        let route = (runtime == "wsl" ? "" : (runtime == "windows" ? "win" : runtime) + "_") + thread
+        let call = VoiceCall(id: id, thread: thread) { [weak self] in self?.voiceUpdate($0) }
+        voice = call
+        overlay = VoiceOverlay(host: tabBarController?.view ?? view, call: call, target: String(label.prefix(200))) { [weak self] in
+            guard let self else { return }
+            self.tabBarController?.selectedIndex = 0
+            self.navigationController?.popToRootViewController(animated: false)
+            guard let page = self.web.url, self.session.owns(page), page.path == "/" else { return }
+            self.web.callAsyncJavaScript("return await window.codexMobileOpen({threadId,voice:true})",
+                                         arguments: ["threadId": route], in: nil, in: .page, completionHandler: nil)
+        }
+        call.publish()
+        Task { await call.start(session: session, runtime: runtime, settings: settings) }
+        return true
+    }
+
     func webView(_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin,
                  initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision {
         guard type == .microphone, home, trusted, webView === web, frame.isMainFrame,
@@ -429,12 +532,7 @@ final class Browser: UIViewController, WKUIDelegate, WKNavigationDelegate {
                 web.window != nil && navigationController?.topViewController === self
         }
         guard stillOnHome() else { return .deny }
-        let requested = await withCheckedContinuation { continuation in
-            webView.evaluateJavaScript("window.consumeVoiceIntent()", in: frame, in: .defaultClient) { result in
-                continuation.resume(returning: (try? result.get() as? Bool) == true)
-            }
-        }
-        guard requested else { return .prompt }
+        guard await consumeVoiceIntent(frame) else { return .prompt }
         guard await AVCaptureDevice.requestAccess(for: .audio), stillOnHome() else { return .deny }
         return .grant
     }

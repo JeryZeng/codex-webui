@@ -142,6 +142,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneDidDisconnect(_ scene: UIScene) {
         monitor.cancel()
+        (codex.viewControllers.first as? Browser)?.stopVoice()
         connection.disconnect()
     }
 }

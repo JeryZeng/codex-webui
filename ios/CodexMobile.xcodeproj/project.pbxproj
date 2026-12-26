@@ -11,7 +11,7 @@
             developmentRegion = en;
             knownRegions = (en, Base, "zh-Hans");
             mainGroup = F00000000000000000000003;
-            packageReferences = (F0000000000000000000000C);
+            packageReferences = (F0000000000000000000000C, F00000000000000000000014);
             preferredProjectObjectVersion = 77;
             productRefGroup = F00000000000000000000004;
             projectDirPath = "";
@@ -29,7 +29,7 @@
             dependencies = ();
             fileSystemSynchronizedGroups = (F00000000000000000000006);
             name = CodexMobile;
-            packageProductDependencies = (F0000000000000000000000D);
+            packageProductDependencies = (F0000000000000000000000D, F00000000000000000000015);
             productName = CodexMobile;
             productReference = F00000000000000000000007;
             productType = "com.apple.product-type.application";
@@ -38,7 +38,7 @@
         F00000000000000000000007 = { isa = PBXFileReference; explicitFileType = wrapper.application; path = CodexMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
         F00000000000000000000008 = { isa = XCConfigurationList; buildConfigurations = (F00000000000000000000012, F00000000000000000000013); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
         F00000000000000000000009 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
-        F0000000000000000000000A = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (F0000000000000000000000E); runOnlyForDeploymentPostprocessing = 0; };
+        F0000000000000000000000A = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (F0000000000000000000000E, F00000000000000000000016); runOnlyForDeploymentPostprocessing = 0; };
         F0000000000000000000000B = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
         F0000000000000000000000C = { isa = XCLocalSwiftPackageReference; relativePath = Core; };
         F0000000000000000000000D = { isa = XCSwiftPackageProductDependency; package = F0000000000000000000000C; productName = WebUITunnel; };
@@ -48,6 +48,9 @@
         F00000000000000000000011 = { isa = XCBuildConfiguration; buildSettings = { SDKROOT = iphoneos; SWIFT_COMPILATION_MODE = wholemodule; DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym"; VALIDATE_PRODUCT = YES; }; name = Release; };
         F00000000000000000000012 = { isa = XCBuildConfiguration; baseConfigurationReference = F0000000000000000000000F; buildSettings = {}; name = Debug; };
         F00000000000000000000013 = { isa = XCBuildConfiguration; baseConfigurationReference = F0000000000000000000000F; buildSettings = {}; name = Release; };
+        F00000000000000000000014 = { isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/stasel/WebRTC.git"; requirement = { kind = exactVersion; version = 159.0.0; }; };
+        F00000000000000000000015 = { isa = XCSwiftPackageProductDependency; package = F00000000000000000000014; productName = WebRTC; };
+        F00000000000000000000016 = { isa = PBXBuildFile; productRef = F00000000000000000000015; };
     };
     rootObject = F00000000000000000000001;
 }
