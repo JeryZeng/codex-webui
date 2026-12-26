@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright';
+import { chromium, webkit } from 'playwright';
 import { launchOptions } from './browser-runtime.mjs';
 
-const browser = await chromium.launch(launchOptions());
+const browser = await (process.env.BROWSER === 'webkit' ? webkit : chromium).launch(launchOptions());
 try {
   const page = await browser.newPage({locale:'zh-CN', viewport:{width:375,height:680}});
   page.setDefaultTimeout(6000);
@@ -12,12 +12,13 @@ try {
     if (window !== window.top) return;
     localStorage.setItem('codex-webui-locale','zh-CN');
     window.captures = 0;
-    navigator.mediaDevices.getUserMedia = async () => {
+    const capture = async () => {
       window.captures++;
       const track = window.track = {enabled:true, stop() { this.stopped = true; }};
       if (window.hold) await new Promise(resolve => { window.grant = resolve; });
       return {getTracks:() => [track], getAudioTracks:() => [track]};
     };
+    Object.defineProperty(navigator,'mediaDevices',{value:{getUserMedia:capture}});
     window.RTCPeerConnection = class {
       addTrack() {}
       createDataChannel() { return this.channel = {}; }
@@ -30,14 +31,14 @@ try {
   const thread = {id:'chat',cwd:'/tmp',status:{type:'idle'},canAcceptDirectInput:true};
   let notify;
   await page.route('**/api/account', route=>route.fulfill({json:{type:'chatgpt'}}));
-  await page.routeWebSocket('**/ws', ws => {
+  await page.routeWebSocket(/\/ws(?:\?.*)?$/, ws => {
     notify = (method, params) => ws.send(JSON.stringify({type:'codex/notification',payload:{method,params}}));
     ws.onMessage(raw => {
       const {id,method,params} = JSON.parse(raw);
       calls.push({method,params});
       if (method === 'host/voice/start')
         notify('thread/realtime/sdp',{threadId:'chat',sdp:'test-answer'});
-      const result = ['thread/start','thread/resume'].includes(method) ? {thread} : {data:[]};
+      const result = ['thread/start','thread/resume','thread/read'].includes(method) ? {thread:{...thread,turns:[]}} : {data:[]};
       ws.send(JSON.stringify({type:'rpc/result',id,result}));
     });
     ws.send(JSON.stringify({type:'bridge/status',status:'connected'}));
@@ -106,8 +107,64 @@ try {
   assert.equal(calls.filter(c=>c.method==='host/voice/start').length,2);
   assert.equal(calls.filter(c=>c.method==='host/voice/stop').length,2);
   assert.equal(calls.filter(c=>c.method.startsWith('turn/')).length,0);
+  // Model the App's separate socket and overlay surviving document changes.
+  const actions = [];
+  let active;
+  await page.exposeFunction('voiceBridge', message => {
+    if (message.action === 'sync') return active || {};
+    actions.push(message);
+    if (message.action === 'start') active = {id:message.id,status:'connecting'};
+    return true;
+  });
+  await page.addInitScript(() => {
+    Object.defineProperty(window,'webkit',{value:{messageHandlers:{codexVoice:{postMessage:window.voiceBridge}}}});
+  });
+  const home = page.url();
+  await page.route(url => url.pathname === '/', async route => {
+    const response = await route.fetch({url:home});
+    const runtime = new URL(route.request().url()).searchParams.get('runtime') || 'wsl';
+    const body = (await response.text()).replace(/(<meta name="webui-config" content=")([^"]+)/, (_, head, raw) => {
+      const config = JSON.parse(decodeURIComponent(raw));
+      return head + encodeURIComponent(JSON.stringify({...config,runtime,hasWindows:true}));
+    });
+    await route.fulfill({response,body});
+  });
+  const waitReady = () => page.waitForFunction(() => window.__codexWebuiDebug?.state.connected);
+  await page.reload();
+  await waitReady();
+  await page.evaluate(() => window.__codexWebuiDebug.startNewTask());
+  await page.fill('#prompt','native draft');
+  await mic.click();
+  await page.click('#voiceStart');
+  await page.waitForSelector('#voicePanel',{state:'hidden'});
+  assert.equal(actions.length,1);
+  assert.equal(actions[0].action,'start');
+  assert.equal(actions[0].threadId,'chat');
+  assert.equal(actions[0].runtime,'wsl');
+  assert.match(actions[0].target,/WSL/);
+  assert.ok(actions[0].settings);
+  assert.equal(await page.inputValue('#prompt'),'native draft');
+  assert.equal(await page.evaluate(() => window.captures),0);
+  await page.evaluate(() => window.__codexWebuiDebug.startNewTask());
+  await mic.click();
+  await page.goto(home + '?runtime=windows');
+  await waitReady();
+  assert.equal(await page.evaluate(() => window.__codexWebuiDebug.state.config.runtime),'windows');
+  await mic.click();
+  await page.waitForFunction(() => document.getElementById('voicePanel').hidden);
+  assert.deepEqual(actions.map(m => m.action),['start','toggle','toggle']);
+  assert.ok(actions.every(m => m.id === active.id));
+  await page.evaluate(() => window.codexMobileOpen({threadId:'chat',voice:true}));
+  await page.waitForFunction(() => window.__codexWebuiDebug?.state.config.runtime === 'wsl' &&
+    window.__codexWebuiDebug.state.active?.id === 'chat');
+  assert.equal(actions.length,3);
+  await page.evaluate(id => window.dispatchEvent(new CustomEvent('codex-voice',{detail:{id,status:'ended'}})),active.id);
+  active = undefined;
+  await mic.click();
+  assert.ok(await page.isVisible('#voiceStart'));
+  assert.equal(calls.filter(c=>c.method==='host/voice/start').length,2);
   assert.deepEqual(errors,[]);
-  console.log('PASS voice controls, draft preservation, scoped captions, navigation and late permission cleanup');
+  console.log('PASS native call persistence, voice controls, draft preservation, scoped captions, navigation and late permission cleanup');
 } finally {
   await browser.close();
 }

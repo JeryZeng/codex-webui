@@ -6,7 +6,7 @@ import { installVoice } from './voice.js';
 import { scheduledTasks } from './scheduled-tasks.js';
 import { automationCards } from './automation-cards.js';
 import { installRecentChats } from './recent-chats.js';
-import { runtime, windows, endpoint, preferences, pushThread, pushRoute, installRuntimeMenu, restoreRuntime, switchRuntime } from './runtime.js';
+import { runtime, windows, chatEnvironments, endpoint, preferences, pushThread, pushRoute, installRuntimeMenu, restoreRuntime, switchRuntime } from './runtime.js';
 const apiFetch = (path,init) => fetch(endpoint(path),init);
 import { commandSuggestions, submittedCommand, collaborationSettings, agentPath, loadAgentThreads } from './slash-commands.js';
 import { imageButton, isImageFile, maxImageBytes, readImage, userInputParts, voiceInputText } from './user-attachments.js';
@@ -156,7 +156,7 @@ function connectSse(){
 }
 function fallbackToSse(ws){
   if(state.transport==='sse'||(ws&&state.ws!==ws))return;
-  clearWsFallbackTimer();rejectWebSocketPending();state.connected=false;voice.end();
+  clearWsFallbackTimer();rejectWebSocketPending();state.connected=false;voice.leave();
   if(ws){ws.onopen=ws.onmessage=ws.onerror=ws.onclose=null;try{ws.close()}catch{}}
   state.ws=null;connectSse();
 }
@@ -223,7 +223,7 @@ function handle(message){
       queueMicrotask(showTransferStats);
     if(message.status!=='disconnected')historyTransport=message.historyView ? (state.transport==='ws'?state.ws:state.events) : null;
     if(Array.isArray(message.requests))restoreRequests(message.requests);
-    if(message.status==='disconnected'){voice.end();restoreRequests([])}
+    if(message.status==='disconnected'){voice.leave();restoreRequests([])}
     if(message.status==='connected'){const shouldLoad=!state.connected;state.connected=true;setStatus('connected','Codex connected');if(shouldLoad){if(state.active)scheduleActiveThreadSync(0);schedules.refresh();syncTurnWorkingIndicator();loadInitial().finally(()=>{if(state.connected)mobileState('ready')});requestTaskNotifyPermission()}}
     else{state.connected=false;setStatus('connecting','Connecting to Codex');syncTurnWorkingIndicator()}
     return;
@@ -1356,7 +1356,7 @@ async function openThread(id,fallbackSummary=null,source='user'){
   const restoring=source==='restore';
   setMobileSidebarOpen(false);
   if (source !== 'revert' && threadIsOpen(id, source !== 'notification')) return true;
-  voice.end();
+  voice.leave();
   finishConversationRead();
   const navigationRequest=threadNavigationRequestGate.next();
   const listedSummary=state.threads.find(x=>x.id===id),summary=listedSummary||fallbackSummary;
@@ -2300,11 +2300,11 @@ async function sendAnswer(req,result,card){
 function mobileState(kind,threadId=state.active?.id){
   window.webkit?.messageHandlers?.mobile?.postMessage({kind,threadId:pushThread(threadId)||null});
 }
-window.codexMobileOpen=async({threadId,turnId,requestKey})=>{
+window.codexMobileOpen=async({threadId,turnId,requestKey,voice})=>{
   if(typeof threadId!=='string'||!threadId)return false;
   const route=pushRoute(threadId);
   if(!route)return false;
-  if(runtime && runtime!==route.target){await switchRuntime(route.target);return false}
+  if(runtime && runtime!==route.target){await switchRuntime(route.target,voice ? route.id : undefined);return false}
   threadId=route.id;
   if(!state.connected||!threadId)return false;
   setMobileSidebarOpen(false);
@@ -2707,7 +2707,7 @@ const historyActions = messageActions({
   current:() => state.active?.id, running:() => !!activeTurnId() || state.active?.status?.type === 'active' || state.active?.sidebarStatus?.type === 'active',
   attachmentsPending:() => pendingAttachments > 0, refresh:refreshThreadsSoon,
   composerChanged(editing) {
-    if (editing) voice.end();
+    if (editing) voice.leave();
     beginAttachmentScope();
     closeComposerAutocomplete();
     if (editing) suspendedMentions = state.composerMentions;
@@ -2736,7 +2736,7 @@ function openNewDraft() {
 }
 
 function beginComposerDraft() {
-  voice.end();
+  voice.leave();
   historyActions.reset();
   suspendedMentions = null;
   beginAttachmentScope();
@@ -2868,7 +2868,11 @@ async function startComposerThread(model, effort, serviceTier, draft, originChan
 }
 
 const voice = installVoice({
-  rpc, t, toast,
+  rpc, t, toast, runtime,
+  target: () => ({
+    environment: chatEnvironments().find(env => env.id === runtime)?.label || runtime,
+    title: state.active ? titleOf(state.active) : t('New task'),
+  }),
   available:() => state.connected && state.ws?.readyState === WebSocket.OPEN,
   permission:() => state.permissionMode + '/' + state.planMode,
   permissionLabel:() => t(state.planMode ? 'Plan mode' : selectedPermission().label),

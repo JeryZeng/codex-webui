@@ -1,10 +1,39 @@
-// Only the browser owns audio. The authenticated WebSocket carries signaling
+// The owner (browser or iOS) uses its own authenticated WebSocket for signaling
 // and captions. Native handoffs produce the normal thread/turn/item events.
-export function installVoice({rpc, t, toast, available, prepare, permission, permissionLabel}) {
+export function installVoice({rpc, t, toast, runtime, target, available, prepare, permission, permissionLabel}) {
   const el = name => document.getElementById('voice' + name);
   const panel = el('Panel'), audio = el('Audio'), status = el('Status');
   const buttons = document.querySelectorAll('[aria-controls="voicePanel"]');
+  const native = window.webkit?.messageHandlers?.codexVoice;
   let current;
+  // Changing the viewed thread or reconnecting the page does not move an
+  // established native call. Its original thread and permissions stay visible.
+  function leave() {
+    if (!current?.nativeId) end();
+  }
+  function nativeState(state, restoring = false) {
+    if (!state?.id) return;
+    if (restoring && !current && state.status !== 'ended') current = {nativeId:state.id};
+    if (state.id !== current?.nativeId) return;
+    if (state.status === 'ended') return end(state.error, true);
+    // The native overlay owns the captions, microphone and hang-up controls.
+    show(false);
+    delete panel.dataset.state;
+  }
+  if (native) {
+    window.addEventListener('codex-voice', e => nativeState(e.detail));
+    const sync = async () => {
+      if (document.hidden) return;
+      const before = current;
+      try {
+        const state = await native.postMessage({action:'sync'});
+        if (current === before) nativeState(state, true);
+      } catch {}
+    };
+    document.addEventListener('visibilitychange', sync);
+    window.addEventListener('pageshow', sync);
+    void sync();
+  }
 
   function show(visible) {
     panel.hidden = !visible;
@@ -20,7 +49,9 @@ export function installVoice({rpc, t, toast, available, prepare, permission, per
       el(name).parentElement.hidden = true;
     }
     el('Captions').hidden = true;
-    if (call) {
+    if (call?.nativeId) {
+      if (!remote) native.postMessage({action:'stop', id:call.nativeId}).catch(() => toast(t('Could not confirm voice shutdown')));
+    } else if (call) {
       clearTimeout(call.timeout);
       clearTimeout(call.disconnect);
       call.stream?.getTracks().forEach(track => track.stop());
@@ -33,12 +64,21 @@ export function installVoice({rpc, t, toast, available, prepare, permission, per
     if (message) toast(t(message), 5500);
   }
   function showPermission() {
-    el('Hint').textContent = permissionLabel() + ' · ' + t('Spoken requests can run tasks. Your draft stays unsent.');
+    el('Hint').textContent = permissionLabel() + ' · ' + t('Spoken requests can run tasks. Your draft stays unsent.')
+      + (native ? ' ' + t('Voice continues in the background and stays with this chat until you hang up.') : '');
   }
   function toggle() {
+    if (current?.nativeId) {
+      const call = current;
+      native.postMessage({action:'toggle',id:call.nativeId}).then(ok => {
+        if (ok) nativeState({id:call.nativeId});
+        else if (current === call) end('Voice disconnected.', true);
+      }).catch(() => toast(t('Voice disconnected.')));
+      return;
+    }
     if (!panel.hidden) return end();
     if (!window.isSecureContext) return toast(t('Microphone access requires HTTPS or localhost.'), 5000);
-    if (!navigator.mediaDevices?.getUserMedia || !window.RTCPeerConnection)
+    if (!native && (!navigator.mediaDevices?.getUserMedia || !window.RTCPeerConnection))
       return toast(t('This browser does not support voice.'), 5000);
     if (!available()) return toast(t('Voice requires a connected WebSocket.'), 5000);
     status.textContent = t('Voice conversation');
@@ -80,6 +120,18 @@ export function installVoice({rpc, t, toast, available, prepare, permission, per
     el('Hint').textContent = t('Hanging up leaves running tasks active.');
     audio.muted = false;
     try {
+      if (native) {
+        const prepared = await prepare(() => current === call);
+        if (current !== call) return;
+        if (!prepared || !available() || permission() !== call.permission) return end('Check the current task and try voice again.');
+        call.nativeId = crypto.randomUUID();
+        const label = target();
+        const ok = await native.postMessage({action:'start', id:call.nativeId, runtime, ...prepared,
+          target:[label.environment.slice(0,48), label.title.slice(0,96), permissionLabel()].join(' · ')});
+        if (ok) nativeState({id:call.nativeId});
+        else if (current === call) end('Could not start Codex voice. Check the CLI version, account and thread settings.', true);
+        return;
+      }
       const stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true, noiseSuppression:true}});
       if (current !== call) return stream.getTracks().forEach(track => track.stop());
       call.stream = stream;
@@ -119,6 +171,7 @@ export function installVoice({rpc, t, toast, available, prepare, permission, per
       await rpc('host/voice/start', {...prepared, sdp:offer.sdp});
     } catch (error) {
       if (current !== call) return;
+      if (native) return failed(call);
       if (!call.stream) return end(error.name === 'NotAllowedError'
         ? 'Allow microphone access in your browser to use voice.' : 'Microphone unavailable.');
       if (error.message === 'Voice is already in use') return end(error.message, true);
@@ -129,7 +182,7 @@ export function installVoice({rpc, t, toast, available, prepare, permission, per
   }
   function event(method, data) {
     const call = current;
-    if (!call?.threadId || call.threadId !== data.threadId) return;
+    if (call?.nativeId || !call?.threadId || call.threadId !== data.threadId) return;
     if (method === 'thread/realtime/closed') return end('Voice disconnected.', true);
     if (method === 'thread/realtime/error') return failed(call);
     if (method === 'thread/realtime/sdp') {
@@ -160,9 +213,9 @@ export function installVoice({rpc, t, toast, available, prepare, permission, per
     if (!audio.muted) void play(current);
     controls(current);
   };
-  window.addEventListener('pagehide', () => end());
-  return {event, end, settingsChanged() {
+  window.addEventListener('pagehide', leave);
+  return {event, end, leave, settingsChanged() {
     if (!panel.hidden && !current) showPermission();
-    if (current && current.permission !== permission()) end('Voice ended because permissions changed.');
+    if (current && !current.nativeId && current.permission !== permission()) end('Voice ended because permissions changed.');
   }};
 }

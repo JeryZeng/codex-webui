@@ -223,6 +223,8 @@ Object.assign(ZH_CN, {
   "{value}% saved": "节省 {value}%",
   "{lists} unchanged lists · {events} events merged": "跳过 {lists} 次相同列表 · 合并 {events} 条消息",
   "Voice conversation": "实时语音对话",
+  "Voice continues in the background and stays with this chat until you hang up.": "切换对话或锁屏后，语音仍连接当前对话，直到挂断。",
+  "Microphone access denied": "请在 iPhone 设置中允许 Codex Mobile 使用麦克风。",
   "Start voice": "开始通话",
   "Hang up": "挂断",
   "Mute mic": "关麦",

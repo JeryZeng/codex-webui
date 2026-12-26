@@ -104,7 +104,9 @@ Open WebUI over HTTPS or localhost, select the microphone, review the permission
 
 Spoken requests can start tasks or steer running work. Draft text and attachments stay unsent. New voice tasks use the model and permissions selected when the call starts. Running tasks keep their existing permissions. Spoken updates may summarize progress. Task messages and tool activity appear in the conversation as usual. Live captions appear only in the calling tab and clear when the call ends.
 
-Use **Mute mic** to pause input or **Mute audio** to silence playback. Hanging up, changing threads or leaving the page releases the microphone. Use the chat stop button to interrupt a running task.
+Use **Mute mic** to pause input or **Mute audio** to silence playback. In a browser, hanging up, changing threads or leaving the page releases the microphone. Use the chat stop button to interrupt a running task.
+
+Codex Mobile 0.1.14 and later can run one native voice call with this WebUI. The floating panel shows captions, audio controls and buttons to return to the original conversation or hang up. Voice stays with that conversation even when you change threads or environments. Calls can continue in the background and on the lock screen. Start a new call manually after a disconnect.
 
 ### LAN password login
 
