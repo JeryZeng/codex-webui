@@ -504,7 +504,11 @@ final class Browser: UIViewController, WKUIDelegate, WKNavigationDelegate {
               UIApplication.shared.applicationState == .active, session.tunnel.isActive else { return false }
         lastVoiceUpdate = nil
         let route = (runtime == "wsl" ? "" : (runtime == "windows" ? "win" : runtime) + "_") + thread
-        let call = VoiceCall(id: id, thread: thread) { [weak self] in self?.voiceUpdate($0) }
+        // The legacy label also contains the permission level. Keep that out of system UI.
+        let parts = label.components(separatedBy: " · ")
+        let fallback = parts.count >= 3 ? parts.dropLast().joined(separator: " · ") : "Codex"
+        let name = (body["callTitle"] as? String ?? fallback).split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        let call = VoiceCall(id: id, thread: thread, displayName: name.isEmpty ? "Codex" : String(name.prefix(96))) { [weak self] in self?.voiceUpdate($0) }
         voice = call
         overlay = VoiceOverlay(host: tabBarController?.view ?? view, call: call, target: String(label.prefix(200))) { [weak self] in
             guard let self else { return }

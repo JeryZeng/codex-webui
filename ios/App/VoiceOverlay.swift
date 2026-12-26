@@ -64,7 +64,7 @@ final class VoiceOverlay: UIView {
         hang.tintColor = .systemRed
         hang.setImage(UIImage(systemName: "phone.down.fill"), for: .normal)
         hang.accessibilityLabel = "挂断语音"
-        hang.addAction(UIAction { [weak call] _ in call?.stop() }, for: .touchUpInside)
+        hang.addAction(UIAction { [weak call] _ in call?.hangUp() }, for: .touchUpInside)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -112,6 +112,7 @@ final class VoiceOverlay: UIView {
         let muted = value["muted"] as? Bool == true
         let silent = value["silent"] as? Bool == true
         status = value["status"] as? String == "live" ? (muted ? "已关麦" : "通话中") : "连接中"
+        if value["inAppOnly"] as? Bool == true { status += " · 仅应用内控制" }
         refreshHeader()
         mic.isSelected = muted
         speaker.isSelected = silent

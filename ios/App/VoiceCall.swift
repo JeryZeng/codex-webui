@@ -19,6 +19,11 @@ final class VoiceCall {
 
     let id: String
     private let thread: String
+    private let displayName: String
+    private var system: SystemVoiceCall?
+    private var audioReady = false
+    private var ending = false
+    private var inAppOnly = false
     private let update: (Fields) -> Void
     private let events = VoiceEvents()
     private var socket: URLSessionWebSocketTask?
@@ -37,9 +42,10 @@ final class VoiceCall {
     private var completed = Set<String>()
     private static weak var owner: VoiceCall?
 
-    init(id: String, thread: String, update: @escaping (Fields) -> Void) {
+    init(id: String, thread: String, displayName: String, update: @escaping (Fields) -> Void) {
         self.id = id
         self.thread = thread
+        self.displayName = displayName
         self.update = update
     }
 
@@ -50,6 +56,26 @@ final class VoiceCall {
         guard await AVCaptureDevice.requestAccess(for: .audio) else { return stop("Microphone access denied") }
         guard !stopped, UIApplication.shared.applicationState != .background else { return stop() }
         do {
+            timeout = deadline(seconds: 40)
+            let factory = Self.factory
+            let audio = RTCAudioSession.sharedInstance()
+            audio.useManualAudio = true
+            audio.isAudioEnabled = false
+            let system = SystemVoiceCall(call: self, name: displayName)
+            self.system = system
+            let managed = try await system.start()
+            guard !stopped, !ending else { return }
+            if managed && muted { system.requestMute(true) }
+            if !managed {
+                system.finish(failed: false)
+                self.system = nil
+                guard UIApplication.shared.applicationState == .active else { return stop() }
+                audio.useManualAudio = false
+                audioReady = true
+                inAppOnly = true
+            }
+            observeAudio()
+            publish()
             var target = URLComponents(url: session.origin.appendingPathComponent("ws"), resolvingAgainstBaseURL: false)!
             target.queryItems = [URLQueryItem(name: "runtime", value: runtime)]
             var request = try session.request(target.url!)
@@ -61,12 +87,10 @@ final class VoiceCall {
             socket.maximumMessageSize = 8 * 1024 * 1024
             self.socket = socket
             socket.resume()
-            timeout = deadline(seconds: 40)
             listen(socket)
             try await send(["type":"watch", "threadId":NSNull(), "commands":[]])
 
-            guard !stopped else { return }
-            let factory = Self.factory
+            guard !stopped, !ending else { return }
             let config = RTCConfiguration()
             config.sdpSemantics = .unifiedPlan
             let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
@@ -82,10 +106,10 @@ final class VoiceCall {
             else { return fail() }
             self.channel = channel
             channel.delegate = events
-            observeAudio()
             let offer = try await peer.offer(for: constraints)
-            guard !stopped else { return }
+            guard !stopped, !ending else { return }
             try await peer.setLocalDescription(offer)
+            guard !stopped, !ending else { return }
             try await send(["id":1, "type":"rpc", "method":"host/voice/start",
                             "params":["threadId":thread, "settings":settings, "sdp":offer.sdp]])
         } catch { fail() }
@@ -172,10 +196,10 @@ final class VoiceCall {
         guard !stopped else { return }
         switch event {
         case .open:
+            guard !active, !ending else { return }
             active = true
-            timeout?.cancel()
-            mic?.isEnabled = !muted && !interrupted
-            publish()
+            system?.connected()
+            refreshAudio()
         case .connected: outage?.cancel(); outage = nil
         case .disconnected: if outage == nil { outage = deadline(seconds: 10) }
         case .failed: fail()
@@ -203,10 +227,45 @@ final class VoiceCall {
         })
     }
 
-    func mute(_ value: Bool) {
-        muted = value || interrupted
-        mic?.isEnabled = active && !muted && !stopped
+    private func refreshAudio() {
+        if active && audioReady { timeout?.cancel() }
+        mic?.isEnabled = active && audioReady && !muted && !interrupted && !ending && !stopped
         publish()
+    }
+
+    func systemAudioChanged(_ ready: Bool) {
+        guard !stopped, !ending else { return }
+        audioReady = ready
+        if ready { interrupted = false }
+        if !ready && !muted { mute(true) }
+        refreshAudio()
+    }
+
+    // Apply mute immediately. Only CallKit's confirmed action can reopen the mic.
+    func mute(_ value: Bool) {
+        guard !stopped, !ending, muted != value else { return }
+        if value || system == nil { _ = applyMute(value) }
+        system?.requestMute(value)
+    }
+
+    func applyMute(_ value: Bool) -> Bool {
+        guard !stopped, !ending, value || (!interrupted && (audioReady || system == nil)) else { return false }
+        muted = value
+        refreshAudio()
+        return true
+    }
+
+    func hangUp() {
+        guard !stopped, !ending else { return }
+        guard let system else { stop(); return }
+        ending = true
+        mic?.isEnabled = false
+        timeout?.cancel()
+        timeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            self?.stop()
+        }
+        system.requestEnd()
     }
 
     private func applySound() {
@@ -221,7 +280,7 @@ final class VoiceCall {
 
     func publish() {
         guard !stopped else { return }
-        update(["id":id, "threadId":thread, "status":active ? "live" : "connecting", "muted":muted, "silent":silent, "captions":captions])
+        update(["id":id, "threadId":thread, "status":active && audioReady ? "live" : "connecting", "inAppOnly":inAppOnly, "muted":muted, "silent":silent, "captions":captions])
     }
 
     private func fail() { stop("Voice connection failed. Check WebRTC connectivity and your Codex login.") }
@@ -241,6 +300,8 @@ final class VoiceCall {
         mic = nil
         channel = nil
         peer = nil
+        system?.finish(failed: !error.isEmpty)
+        system = nil
         // VoiceSessions.disconnect closes only the call owned by this socket.
         socket?.cancel(with: .normalClosure, reason: nil)
         socket = nil
