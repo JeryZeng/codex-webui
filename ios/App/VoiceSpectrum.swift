@@ -126,14 +126,14 @@ struct VoiceBands {
 final class VoiceSpectrum: UIView {
     private let bars = [CAShapeLayer(), CAShapeLayer()]
     private let fills = [CAGradientLayer(), CAGradientLayer()]
-    private let glints = [CAGradientLayer(), CAGradientLayer()]
+    private let tips = [CAShapeLayer(), CAShapeLayer()]
     private let analyzer = VoiceBands()
     private var heights = Array(repeating: [CGFloat](repeating: 0, count: VoiceBands.count), count: 2)
     private var timer: Timer?
     weak var call: VoiceCall?
     private var sources = [false, false]
     private var foreground = true
-    private var micHistory = [CGFloat](repeating: 0, count: VoiceBands.count)
+    private var micLevel: CGFloat = 0
     private var lastSignal: TimeInterval = 0
     private var lastPoll: TimeInterval = 0
     private var pendingPoll: UUID?
@@ -143,19 +143,22 @@ final class VoiceSpectrum: UIView {
         isUserInteractionEnabled = false
         clipsToBounds = true
         for (index, bar) in bars.enumerated() {
-            let fill = fills[index], glint = glints[index]
-            let base = index == 0 ? UIColor.systemBlue : UIColor.systemIndigo
-            let tip = index == 0 ? UIColor.systemCyan : UIColor.systemPurple
-            fill.colors = [tip.withAlphaComponent(0.24).cgColor, tip.withAlphaComponent(0.48).cgColor,
-                           base.withAlphaComponent(0.63).cgColor]
-            fill.locations = [0, 0.58, 1]
+            let fill = fills[index], tip = tips[index]
+            let base = index == 0 ? UIColor(red: 0.06, green: 0.31, blue: 1, alpha: 1)
+                                  : UIColor(red: 0.24, green: 0.17, blue: 0.96, alpha: 1)
+            let light = index == 0 ? UIColor(red: 0.19, green: 0.90, blue: 1, alpha: 1)
+                                   : UIColor(red: 0.61, green: 0.54, blue: 1, alpha: 1)
+            fill.colors = [light.withAlphaComponent(0.18).cgColor, light.withAlphaComponent(0.38).cgColor,
+                           base.withAlphaComponent(0.56).cgColor]
+            fill.locations = [0, 0.66, 1]
             fill.mask = bar
             bar.fillColor = UIColor.white.cgColor
-            let clear = UIColor.white.withAlphaComponent(0).cgColor
-            glint.colors = [clear, UIColor.white.withAlphaComponent(0.58).cgColor, clear]
-            glint.startPoint = CGPoint(x: 0, y: 0.45)
-            glint.endPoint = CGPoint(x: 1, y: 0.55)
-            fill.addSublayer(glint)
+            tip.fillColor = light.cgColor
+            tip.shadowColor = light.cgColor
+            tip.shadowRadius = 2.5
+            tip.shadowOpacity = 0.85
+            tip.shadowOffset = .zero
+            fill.addSublayer(tip)
             layer.addSublayer(fill)
         }
         let center = NotificationCenter.default
@@ -205,12 +208,25 @@ final class VoiceSpectrum: UIView {
     private func clearMeter() {
         pendingPoll = nil
         lastPoll = 0
-        micHistory = [CGFloat](repeating: 0, count: VoiceBands.count)
+        micLevel = 0
+        lastSignal = 0
     }
 
-    // Prefer measured frequency bands. With no PCM signal, show an actual
-    // rolling level history instead of synthesizing frequencies or opening
-    // another recording session. Never accept a callback from before mute.
+    // With only sender loudness available, use a stationary level meter.
+    // Each column has a fixed sensitivity. Quiet speech lights the peaks,
+    // louder syllables also lift the shorter columns. No scrolling history.
+    static func meterLevels(_ level: CGFloat) -> [CGFloat] {
+        let profile: [CGFloat] = [0.26, 0.51, 0.35, 0.69, 0.47, 0.85,
+                                  0.62, 0.41, 0.76, 1.0, 0.58, 0.84]
+        return (0..<VoiceBands.count).map { i in
+            let distance = min(i, VoiceBands.count - 1 - i)
+            let scale = profile[distance * profile.count / ((VoiceBands.count + 1) / 2)]
+            let threshold = (1 - scale) * 0.38
+            let amplitude = max(0, level - threshold) / (1 - threshold)
+            return amplitude * scale * scale
+        }
+    }
+
     private func micBands(_ bands: [CGFloat], call: VoiceCall) -> [CGFloat] {
         let now = ProcessInfo.processInfo.systemUptime
         if bands.contains(where: { $0 > 0.01 }) {
@@ -219,7 +235,8 @@ final class VoiceSpectrum: UIView {
             return bands
         }
         guard now - lastSignal >= 0.25 else { return bands }
-        if now - lastPoll >= 0.12 && (pendingPoll == nil || now - lastPoll >= 1) {
+        if now - lastPoll >= 0.10 && (pendingPoll == nil || now - lastPoll >= 1) {
+            if pendingPoll != nil { micLevel = 0 }
             let ticket = UUID()
             pendingPoll = ticket
             lastPoll = now
@@ -228,11 +245,10 @@ final class VoiceSpectrum: UIView {
                 pendingPoll = nil
                 let value = level ?? 0
                 let db = value.isFinite && value > 0 ? 20 * log10(value) : -72
-                micHistory.removeFirst()
-                micHistory.append(CGFloat(min(1, max(0, (db + 72) / 60))))
+                micLevel = CGFloat(min(1, max(0, (db + 64) / 55)))
             }
         }
-        return micHistory
+        return Self.meterLevels(micLevel)
     }
 
     private func tick() {
@@ -260,28 +276,40 @@ final class VoiceSpectrum: UIView {
         let pitch = width / CGFloat(VoiceBands.count)
         let reduceMotion = UIAccessibility.isReduceMotionEnabled
         let range = reduceMotion ? bounds.height * 0.5 : bounds.height - 1
-        let phase = CGFloat((CACurrentMediaTime() / 1.85).truncatingRemainder(dividingBy: 1))
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for i in sources.indices where sources[i] {
-            let path = UIBezierPath()
+            let path = UIBezierPath(), highlights = UIBezierPath()
             for (j, level) in heights[i].enumerated() {
                 let height = 1 + range * sqrt(level)
-                let rect = CGRect(x: (CGFloat(j) + 0.19) * pitch, y: bounds.height - height,
-                                  width: pitch * 0.62, height: height)
-                path.append(UIBezierPath(roundedRect: rect, cornerRadius: min(rect.width, height) / 2))
+                let rect = CGRect(x: (CGFloat(j) + 0.20) * pitch, y: bounds.height - height,
+                                  width: pitch * 0.60, height: height)
+                let radius = min(rect.width / 2, height / 2)
+                // Keep the baseline exact, including one-point bars at rest.
+                path.move(to: CGPoint(x: rect.minX, y: bounds.height))
+                path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + radius))
+                path.addQuadCurve(to: CGPoint(x: rect.minX + radius, y: rect.minY),
+                                  controlPoint: CGPoint(x: rect.minX, y: rect.minY))
+                path.addLine(to: CGPoint(x: rect.maxX - radius, y: rect.minY))
+                path.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.minY + radius),
+                                  controlPoint: CGPoint(x: rect.maxX, y: rect.minY))
+                path.addLine(to: CGPoint(x: rect.maxX, y: bounds.height))
+                path.close()
+                // The bar mask clips each highlight to its rounded crown.
+                if height > 3 {
+                    highlights.append(UIBezierPath(rect: CGRect(x: rect.minX, y: rect.minY,
+                                                                width: rect.width, height: 1.5)))
+                }
             }
-            // Light moves outward from the center, clipped to live bars only.
-            // The same display timer drives both effects and stops in background.
-            let fill = fills[i], glint = glints[i]
-            let energy = sqrt(heights[i].max() ?? 0)
+            let fill = fills[i], tip = tips[i]
+            let energy = Float(sqrt(heights[i].max() ?? 0))
             fill.frame = CGRect(x: CGFloat(i) * (width + 8), y: 0, width: width, height: bounds.height)
             fill.isHidden = false
-            fill.opacity = Float(min(1, 0.32 + energy))
-            let beam = width * 0.42
-            let travel = (i == 0 ? 1 - phase : phase) * (width + beam)
-            glint.frame = CGRect(x: travel - beam, y: 0, width: beam, height: bounds.height)
-            glint.opacity = reduceMotion ? 0 : Float(energy)
+            fill.opacity = min(1, 0.14 + energy * 1.12)
+            tip.frame = fill.bounds
+            tip.path = highlights.cgPath
+            tip.shadowPath = tip.path
+            tip.opacity = reduceMotion ? 0 : energy * 0.8
             bars[i].frame = fill.bounds
             bars[i].path = path.cgPath
         }
