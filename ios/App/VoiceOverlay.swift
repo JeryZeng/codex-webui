@@ -18,6 +18,7 @@ final class VoiceOverlay: UIView {
     private let speaker = UIButton(type: .system)
     private let spectrum = VoiceSpectrum()
     private var position: CGPoint?
+    private var dockedAtBottom = false
     private var expanded = false
     private weak var call: VoiceCall?
     private var startedAt: TimeInterval?
@@ -61,7 +62,7 @@ final class VoiceOverlay: UIView {
         panel.layer.borderWidth = 0.5
         panel.layer.borderColor = UIColor.systemGray.withAlphaComponent(0.28).cgColor
         for view in [header, quickMic, captions, actions] { panel.contentView.addSubview(view) }
-        card.addSubview(spectrum)
+        panel.contentView.insertSubview(spectrum, at: 0)
         for view in [badge, title, subtitle, chevron] { header.addSubview(view) }
         badge.backgroundColor = .systemBlue.withAlphaComponent(0.12)
         badge.tintColor = .codexBlue
@@ -170,7 +171,7 @@ final class VoiceOverlay: UIView {
         subtitles.isHidden = track == 0
         let dy = max(0, bounds.height - h - 20 - (track > 0 ? track + 7 : 0))
         let x = 10 + dx * (position?.x ?? 1)
-        let y = 10 + min(position?.y ?? 44, dy)
+        let y = 10 + (dockedAtBottom ? dy : min(position?.y ?? 44, dy))
         card.frame = CGRect(x: x, y: y, width: w, height: h)
         subtitles.frame = CGRect(x: x, y: card.frame.maxY + 7, width: w, height: track)
         panel.frame = card.bounds
@@ -188,10 +189,13 @@ final class VoiceOverlay: UIView {
         actions.frame = CGRect(x: 12, y: controlY, width: max(0, w - 24), height: min(56, h - controlY - 4))
         actions.isHidden = !expanded
         captions.isHidden = !expanded || h < 185
-        spectrum.frame = CGRect(x: 24, y: h - 8, width: max(0, w - 48), height: 8)
+        // Paint behind the controls without reserving any layout space.
+        let depth: CGFloat = expanded ? 60 : 40
+        spectrum.frame = CGRect(x: 8, y: h - depth, width: max(0, w - 16), height: depth)
     }
 
     @objc private func movePanel(_ pan: UIPanGestureRecognizer) {
+        dockedAtBottom = false
         let offset = pan.translation(in: self)
         let dx = max(1, bounds.width - card.bounds.width - 20)
         let dy = max(1, bounds.height - card.bounds.height - 20 - (subtitles.isHidden ? 0 : subtitles.bounds.height + 7))
@@ -206,8 +210,19 @@ final class VoiceOverlay: UIView {
     }
 
     func snapToEdge() {
-        let dy = max(1, bounds.height - card.bounds.height - 20 - (subtitles.isHidden ? 0 : subtitles.bounds.height + 7))
-        position = CGPoint(x: card.frame.midX < bounds.midX ? 0 : 1, y: min(dy, max(0, card.frame.minY - 10)))
+        let dx = max(0, bounds.width - card.bounds.width - 20)
+        let dy = max(0, bounds.height - card.bounds.height - 20 - (subtitles.isHidden ? 0 : subtitles.bounds.height + 7))
+        let x = min(dx, max(0, card.frame.minX - 10))
+        let y = min(dy, max(0, card.frame.minY - 10))
+        // Compare actual gaps in points. Keep bottom docking as the keyboard
+        // and captions change the available height.
+        let vertical = dy > 0 && (dx == 0 || min(y, dy - y) <= min(x, dx - x))
+        dockedAtBottom = vertical && y > dy / 2
+        if vertical {
+            position = CGPoint(x: dx > 0 ? x / dx : position?.x ?? 0.5, y: 0)
+        } else {
+            position = CGPoint(x: x < dx / 2 ? 0 : 1, y: y)
+        }
         setNeedsLayout()
         UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.24, delay: 0,
                        options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {

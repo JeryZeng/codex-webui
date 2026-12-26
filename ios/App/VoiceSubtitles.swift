@@ -4,6 +4,7 @@ struct VoiceLine: Equatable {
     let id: Int
     let role: String
     var text: String
+    var expiresAt: TimeInterval
 }
 
 struct VoiceTranscript {
@@ -16,13 +17,17 @@ struct VoiceTranscript {
     // its own partial text without moving it past a newer speaker.
     mutating func receive(role: String, text: String, done: Bool) {
         defer { if done { partial[role] = nil } }
-        guard !text.isEmpty else { return }
+        // A missing completion event must not leave a stale caption on screen.
+        let expiry = ProcessInfo.processInfo.systemUptime + (done ? 6 : 15)
         if let index = lines.firstIndex(where: { $0.id == partial[role] }) {
+            lines[index].expiresAt = expiry
+            guard !text.isEmpty else { return }
             lines[index].text = String((done ? text : lines[index].text + text).suffix(4000))
             latest[role] = lines[index].text
         } else {
+            guard !text.isEmpty else { return }
             nextID += 1
-            let line = VoiceLine(id: nextID, role: role, text: String(text.suffix(4000)))
+            let line = VoiceLine(id: nextID, role: role, text: String(text.suffix(4000)), expiresAt: expiry)
             lines.append(line)
             if lines.count > 3 { lines.removeFirst() }
             latest[role] = line.text
@@ -60,7 +65,34 @@ final class VoiceSubtitles: UIView {
     }
 
     private var cues = [Int: Cue]()
-    var lines = [VoiceLine]()
+    private var expiryTask: Task<Void, Never>?
+    var lines = [VoiceLine]() {
+        didSet { scheduleExpiry() }
+    }
+
+    private func scheduleExpiry() {
+        expiryTask?.cancel()
+        let now = ProcessInfo.processInfo.systemUptime
+        guard let deadline = lines.suffix(2).map({ $0.expiresAt }).filter({ $0 > now }).min() else { return }
+        expiryTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(deadline - now)) } catch { return }
+            guard let self else { return }
+            let time = ProcessInfo.processInfo.systemUptime
+            let expired = lines.filter { $0.expiresAt <= time }.compactMap { self.cues.removeValue(forKey: $0.id) }
+            // Keep the track in place until even the last cue has faded.
+            UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.32,
+                           delay: 0, options: [.beginFromCurrentState, .curveEaseOut]) {
+                for cue in expired {
+                    cue.alpha = 0
+                    cue.frame.origin.y -= 14
+                }
+            } completion: { [weak self] _ in
+                expired.forEach { $0.removeFromSuperview() }
+                self?.superview?.setNeedsLayout()
+            }
+            scheduleExpiry()
+        }
+    }
 
     // Lay out from the newest utterance up, clipping long speech at whole lines.
     // Reuse the same labels while streaming and animate only vertical changes.
@@ -71,7 +103,8 @@ final class VoiceSubtitles: UIView {
         var layouts = [(cue: Cue, frame: CGRect, text: CGRect)]()
         var bottom = min(available, 124)
         let limit = bottom
-        for line in lines.reversed() where width > 100 && bottom >= 30 {
+        let now = ProcessInfo.processInfo.systemUptime
+        for line in lines.suffix(2).reversed() where line.expiresAt > now && width > 100 && bottom >= 30 {
             let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { continue }
             let cue = cues[line.id] ?? Cue(line)

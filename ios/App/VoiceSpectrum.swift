@@ -117,7 +117,7 @@ struct VoiceBands {
                 peak = max(peak, real[k]*real[k] + imag[k]*imag[k])
             }
             let db = 10 * log10f(max(peak, 1e-10) / (1024 * 1024))
-            return CGFloat(min(1, max(0, (db + 62) / 50)))
+            return CGFloat(min(1, max(0, (db + 74) / 54)))
         }
     }
 }
@@ -137,7 +137,7 @@ final class VoiceSpectrum: UIView {
         isUserInteractionEnabled = false
         clipsToBounds = true
         for (index, bar) in bars.enumerated() {
-            bar.fillColor = (index == 0 ? UIColor.systemBlue : UIColor.systemPurple).cgColor
+            bar.fillColor = (index == 0 ? UIColor.systemBlue : UIColor.systemPurple).withAlphaComponent(0.38).cgColor
             layer.addSublayer(bar)
         }
         let center = NotificationCenter.default
@@ -210,7 +210,7 @@ final class VoiceSpectrum: UIView {
         for i in sources.indices where sources[i] {
             let path = UIBezierPath()
             for (j, level) in heights[i].enumerated() {
-                let height = 1 + range * level
+                let height = 1 + range * sqrt(level)
                 let rect = CGRect(x: CGFloat(j) * pitch + pitch * 0.14, y: bounds.height - height,
                                   width: pitch * 0.72, height: height)
                 path.append(UIBezierPath(roundedRect: rect, byRoundingCorners: [.topLeft,.topRight],
