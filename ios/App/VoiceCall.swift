@@ -7,6 +7,11 @@ import WebRTC
 @MainActor
 final class VoiceCall {
     typealias Fields = [String: Any]
+    // The input processor belongs to the factory. Only the active call
+    // enables it, and mute/background/teardown clear its short PCM window.
+    private static let capture = VoiceSamples()
+    private static let processing = RTCDefaultAudioProcessingModule(
+        config: nil, capturePostProcessingDelegate: capture, renderPreProcessingDelegate: nil)
     private static let factory: RTCPeerConnectionFactory = {
         RTCInitializeSSL()
         let config = RTCAudioSessionConfiguration.webRTC()
@@ -14,7 +19,8 @@ final class VoiceCall {
         config.mode = AVAudioSession.Mode.voiceChat.rawValue
         config.categoryOptions = [.defaultToSpeaker, .allowBluetoothHFP]
         RTCAudioSessionConfiguration.setWebRTC(config)
-        return RTCPeerConnectionFactory()
+        return RTCPeerConnectionFactory(audioDeviceModuleType: .platformDefault, bypassVoiceProcessing: false,
+                                        encoderFactory: nil, decoderFactory: nil, audioProcessingModule: processing)
     }()
 
     let id: String
@@ -28,6 +34,9 @@ final class VoiceCall {
     private let events = VoiceEvents()
     private var socket: URLSessionWebSocketTask?
     private var peer: RTCPeerConnection?
+    var inputSamples: VoiceSamples { Self.capture }
+    let outputSamples = VoiceSamples()
+    private var playback: RTCAudioTrack?
     private var mic: RTCAudioTrack?
     private var channel: RTCDataChannel?
     private var timeout, outage, receiveTask, heartbeat: Task<Void, Never>?
@@ -39,6 +48,7 @@ final class VoiceCall {
     private var interrupted = false
     private var awaitingPong = false
     private var transcript = VoiceTranscript()
+    private var captionSource = [String: Bool]()
     private static weak var owner: VoiceCall?
 
     init(id: String, thread: String, displayName: String, update: @escaping (Fields) -> Void) {
@@ -164,18 +174,30 @@ final class VoiceCall {
             case "thread/realtime/sdp":
                 guard let sdp = params["sdp"] as? String, let peer else { return fail() }
                 try await peer.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: sdp))
+                guard !stopped, !ending else { return }
+                playback?.remove(outputSamples)
+                playback = peer.receivers.compactMap { $0.track as? RTCAudioTrack }.first
+                playback?.add(outputSamples)
                 applySound()
             case "thread/realtime/transcript/delta", "thread/realtime/transcript/done":
                 guard let role = params["role"] as? String, ["user", "assistant"].contains(role) else { return }
                 let done = method.hasSuffix("/done")
-                transcript.receive(role: role, text: params[done ? "text" : "delta"] as? String ?? "", done: done)
-                publish()
+                caption(role, params[done ? "text" : "delta"] as? String, done, direct: false)
             case "thread/realtime/closed": stop("Voice disconnected.")
             case "thread/realtime/error": fail()
             default: break
             }
         default: break
         }
+    }
+
+    // Some endpoints mirror transcripts on the signaling socket. Use the
+    // first live feed for each speaker so overlapping deltas cannot interleave.
+    private func caption(_ role: String, _ text: String?, _ done: Bool, direct: Bool) {
+        guard let text, !text.isEmpty || done, (captionSource[role] ?? direct) == direct else { return }
+        if !text.isEmpty { captionSource[role] = direct }
+        transcript.receive(role: role, text: text, done: done)
+        publish()
     }
 
     private func deadline(seconds: Int) -> Task<Void, Never> {
@@ -188,6 +210,7 @@ final class VoiceCall {
     private func changed(_ event: VoiceEvents.Event) {
         guard !stopped else { return }
         switch event {
+        case let .caption(role, text, done): caption(role, text, done, direct: true)
         case .open:
             guard !active, !ending else { return }
             active = true
@@ -262,17 +285,6 @@ final class VoiceCall {
         system.requestEnd()
     }
 
-    func inputLevel() async -> CGFloat {
-        guard !stopped, !muted, audioReady, let peer else { return 0 }
-        return await withCheckedContinuation { continuation in
-            peer.statistics { report in
-                let source = report.statistics.values.first { $0.type == "media-source" && $0.values["audioLevel"] != nil }
-                let level = (source?.values["audioLevel"] as? NSNumber)?.doubleValue ?? 0
-                continuation.resume(returning: CGFloat(min(1, sqrt(max(0, level) * 3))))
-            }
-        }
-    }
-
     private func applySound() {
         for receiver in peer?.receivers ?? [] { receiver.track?.isEnabled = !silent }
     }
@@ -298,6 +310,10 @@ final class VoiceCall {
         for token in observers { NotificationCenter.default.removeObserver(token) }
         observers.removeAll()
         mic?.isEnabled = false
+        playback?.remove(outputSamples)
+        playback = nil
+        if mic != nil { inputSamples.setEnabled(false) }
+        outputSamples.setEnabled(false)
         channel?.delegate = nil
         peer?.delegate = nil
         channel?.close()
@@ -316,14 +332,31 @@ final class VoiceCall {
 
 // WebRTC invokes its delegates on a signaling queue.
 private final class VoiceEvents: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegate {
-    enum Event { case open, connected, disconnected, failed }
+    enum Event { case open, connected, disconnected, failed, caption(String, String, Bool) }
     @MainActor var change: ((Event) -> Void)?
     private func emit(_ event: Event) { Task { @MainActor [weak self] in self?.change?(event) } }
     func dataChannelDidChangeState(_ channel: RTCDataChannel) {
         if channel.readyState == .open { emit(.open) }
         if channel.readyState == .closed { emit(.failed) }
     }
-    func dataChannel(_ channel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {}
+    func dataChannel(_ channel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
+        guard !buffer.isBinary, buffer.data.count <= 256 * 1024,
+              let event = try? JSONSerialization.jsonObject(with: buffer.data) as? [String: Any],
+              let type = event["type"] as? String else { return }
+        let role: String
+        switch type {
+        case "conversation.item.input_audio_transcription.delta", "conversation.item.input_audio_transcription.completed":
+            role = "user"
+        case "response.output_audio_transcript.delta", "response.output_audio_transcript.done",
+             "response.audio_transcript.delta", "response.audio_transcript.done":
+            role = "assistant"
+        default: return
+        }
+        let done = !type.hasSuffix(".delta")
+        if let text = event[done ? "transcript" : "delta"] as? String {
+            emit(.caption(role, text, done))
+        }
+    }
     func peerConnection(_ pc: RTCPeerConnection, didChange state: RTCIceConnectionState) {
         switch state {
         case .connected, .completed: emit(.connected)

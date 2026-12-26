@@ -1,6 +1,14 @@
 {
-  "originHash" : "6331438e0a448b423a21934da6a988c580c31890561e1a3481da4f58d4b53ff8",
   "pins" : [
+    {
+      "identity" : "specs",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/webrtc-sdk/Specs.git",
+      "state" : {
+        "revision" : "bc65516f72c074fd610aef6df603bc997fcf3785",
+        "version" : "150.7871.10"
+      }
+    },
     {
       "identity" : "swift-asn1",
       "kind" : "remoteSourceControl",
@@ -63,16 +71,7 @@
         "revision" : "61e4ca4b81b9e09e2ec863b00c340eb13497dac6",
         "version" : "1.5.0"
       }
-    },
-    {
-      "identity" : "webrtc",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/stasel/WebRTC.git",
-      "state" : {
-        "revision" : "bd2581ba9b7303ce058fc29bf8b387736991a930",
-        "version" : "159.0.0"
-      }
     }
   ],
-  "version" : 3
+  "version" : 2
 }

@@ -48,7 +48,7 @@
         F00000000000000000000011 = { isa = XCBuildConfiguration; buildSettings = { SDKROOT = iphoneos; SWIFT_COMPILATION_MODE = wholemodule; DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym"; VALIDATE_PRODUCT = YES; }; name = Release; };
         F00000000000000000000012 = { isa = XCBuildConfiguration; baseConfigurationReference = F0000000000000000000000F; buildSettings = {}; name = Debug; };
         F00000000000000000000013 = { isa = XCBuildConfiguration; baseConfigurationReference = F0000000000000000000000F; buildSettings = {}; name = Release; };
-        F00000000000000000000014 = { isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/stasel/WebRTC.git"; requirement = { kind = exactVersion; version = 159.0.0; }; };
+        F00000000000000000000014 = { isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/webrtc-sdk/Specs.git"; requirement = { kind = exactVersion; version = 150.7871.10; }; };
         F00000000000000000000015 = { isa = XCSwiftPackageProductDependency; package = F00000000000000000000014; productName = WebRTC; };
         F00000000000000000000016 = { isa = PBXBuildFile; productRef = F00000000000000000000015; };
     };

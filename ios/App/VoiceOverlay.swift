@@ -27,14 +27,12 @@ final class VoiceOverlay: UIView {
     private var live = false
     private var appOnly = false
     private let environment: String
-    private let permission: String
     private var lastText = [String:String]()
 
     init(host: UIView, call: VoiceCall, target: String, open: @escaping () -> Void) {
         self.call = call
         let parts = target.components(separatedBy: " · ")
         let name = parts.count > 2 ? parts[parts.count - 2] : target
-        permission = parts.count > 2 ? parts.last! : ""
         environment = parts.count > 2 ? parts.dropLast(2).joined(separator: " · ") : "Codex"
         super.init(frame: .zero)
         spectrum.call = call
@@ -165,16 +163,14 @@ final class VoiceOverlay: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         let w = min(max(0, bounds.width - 20), expanded ? 336 : 292)
-        let showMeter = live && !muted
-        let h = expanded ? min(showMeter ? 258 : 236, max(116, bounds.height - 20)) : (showMeter ? 78 : 58)
-        let meterHeight: CGFloat = showMeter && (!expanded || h >= 146) ? 22 : 0
-        let controlY = max(58, h - meterHeight - 64)
+        let h = expanded ? min(236, max(116, bounds.height - 20)) : 58
+        let controlY = max(58, h - 64)
         let dx = max(0, bounds.width - w - 20)
         let track = expanded ? 0 : subtitles.display(width: w, available: max(0, bounds.height - h - 27))
         subtitles.isHidden = track == 0
         let dy = max(0, bounds.height - h - 20 - (track > 0 ? track + 7 : 0))
         let x = 10 + dx * (position?.x ?? 1)
-        let y = 10 + (position.map { dy * $0.y } ?? min(44, dy))
+        let y = 10 + min(position?.y ?? 44, dy)
         card.frame = CGRect(x: x, y: y, width: w, height: h)
         subtitles.frame = CGRect(x: x, y: card.frame.maxY + 7, width: w, height: track)
         panel.frame = card.bounds
@@ -189,10 +185,10 @@ final class VoiceOverlay: UIView {
         quickMic.frame = CGRect(x: w - 104, y: 7, width: 94, height: 44)
         quickMic.isHidden = expanded
         captions.frame = CGRect(x: 12, y: 59, width: max(0, w - 24), height: max(0, controlY - 67))
-        actions.frame = CGRect(x: 12, y: controlY, width: max(0, w - 24), height: min(56, h - meterHeight - controlY - 4))
+        actions.frame = CGRect(x: 12, y: controlY, width: max(0, w - 24), height: min(56, h - controlY - 4))
         actions.isHidden = !expanded
         captions.isHidden = !expanded || h < 185
-        spectrum.frame = CGRect(x: 24, y: h - meterHeight - 5, width: max(0, w - 48), height: meterHeight)
+        spectrum.frame = CGRect(x: 24, y: h - 8, width: max(0, w - 48), height: 8)
     }
 
     @objc private func movePanel(_ pan: UIPanGestureRecognizer) {
@@ -200,9 +196,23 @@ final class VoiceOverlay: UIView {
         let dx = max(1, bounds.width - card.bounds.width - 20)
         let dy = max(1, bounds.height - card.bounds.height - 20 - (subtitles.isHidden ? 0 : subtitles.bounds.height + 7))
         position = CGPoint(x: min(1, max(0, (card.frame.minX + offset.x - 10) / dx)),
-                           y: min(1, max(0, (card.frame.minY + offset.y - 10) / dy)))
+                           y: min(dy, max(0, card.frame.minY + offset.y - 10)))
         pan.setTranslation(.zero, in: self)
         setNeedsLayout()
+        if pan.state == .ended || pan.state == .cancelled {
+            layoutIfNeeded()
+            snapToEdge()
+        }
+    }
+
+    func snapToEdge() {
+        let dy = max(1, bounds.height - card.bounds.height - 20 - (subtitles.isHidden ? 0 : subtitles.bounds.height + 7))
+        position = CGPoint(x: card.frame.midX < bounds.midX ? 0 : 1, y: min(dy, max(0, card.frame.minY - 10)))
+        setNeedsLayout()
+        UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.24, delay: 0,
+                       options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
+            self.layoutIfNeeded()
+        }
     }
 
     func toggle() {
@@ -219,7 +229,7 @@ final class VoiceOverlay: UIView {
         let seconds = Int(ProcessInfo.processInfo.systemUptime - (startedAt ?? ProcessInfo.processInfo.systemUptime))
         let time = String(format: "%02d:%02d", seconds / 60, seconds % 60)
         let status = !live ? "连接中" : (muted ? "已关麦 " : "") + time
-        let mode = appOnly ? "仅应用内控制" : permission
+        let mode = appOnly ? "仅应用内控制" : ""
         subtitle.text = [status, environment, expanded ? mode : ""].filter { !$0.isEmpty }.joined(separator: " · ")
         chevron.image = symbol(expanded ? "chevron.up" : "chevron.down", 11)
         header.accessibilityLabel = [title.text, subtitle.text].compactMap { $0 }.joined(separator: "，")
@@ -237,7 +247,7 @@ final class VoiceOverlay: UIView {
         if previousMute != muted || previousSilent != silent { refreshControls() }
         if previousMute != muted || wasLive != live { setNeedsLayout() }
         refreshHeader()
-        spectrum.listening = live && !muted
+        spectrum.update(input: live && !muted, output: live && !silent)
         if let lines = value["lines"] as? [VoiceLine], lines != subtitles.lines {
             subtitles.lines = lines
             setNeedsLayout()
