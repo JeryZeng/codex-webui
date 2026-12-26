@@ -10,8 +10,15 @@ final class VoiceCall {
     // The input processor belongs to the factory. Only the active call
     // enables it, and mute/background/teardown clear its short PCM window.
     private static let capture = VoiceSamples()
-    private static let processing = RTCDefaultAudioProcessingModule(
-        config: nil, capturePostProcessingDelegate: capture, renderPreProcessingDelegate: nil)
+    private static let processing: RTCDefaultAudioProcessingModule = {
+        // WebRTC-SDK 150.7871.10 ignores the delegate passed to init.
+        // The setter installs it and replays the current capture format.
+        let module = RTCDefaultAudioProcessingModule(config: nil, capturePostProcessingDelegate: nil,
+                                                     renderPreProcessingDelegate: nil)
+        module.capturePostProcessingDelegate = capture
+        assert(module.capturePostProcessingDelegate === capture)
+        return module
+    }()
     private static let factory: RTCPeerConnectionFactory = {
         RTCInitializeSSL()
         let config = RTCAudioSessionConfiguration.webRTC()
@@ -38,7 +45,6 @@ final class VoiceCall {
     let outputSamples = VoiceSamples()
     private var playback: RTCAudioTrack?
     private var mic: RTCAudioTrack?
-    private var micSender: RTCRtpSender?
     private var channel: RTCDataChannel?
     private var timeout, outage, receiveTask, heartbeat: Task<Void, Never>?
     private var observers = [NSObjectProtocol]()
@@ -111,10 +117,9 @@ final class VoiceCall {
             let mic = factory.audioTrack(with: factory.audioSource(with: constraints), trackId: "microphone")
             mic.isEnabled = false
             self.mic = mic
-            guard let sender = peer.add(mic, streamIds: ["voice"]),
+            guard peer.add(mic, streamIds: ["voice"]) != nil,
                   let channel = peer.dataChannel(forLabel: "oai-events", configuration: RTCDataChannelConfiguration())
             else { return fail() }
-            micSender = sender
             self.channel = channel
             channel.delegate = events
             let offer = try await peer.offer(for: constraints)
@@ -245,19 +250,6 @@ final class VoiceCall {
         })
     }
 
-    // Scoped to the microphone sender. Some system audio routes do not
-    // deliver usable samples to the optional capture postprocessor.
-    func readMicLevel(_ receive: @escaping @MainActor (Double?) -> Void) {
-        guard let peer, let micSender, mic?.isEnabled == true else { return receive(nil) }
-        peer.statistics(for: micSender) { report in
-            let source = report.statistics.values.first {
-                $0.type == "media-source" && $0.values["kind"] as? String == "audio"
-            }
-            let level = (source?.values["audioLevel"] as? NSNumber)?.doubleValue
-            Task { @MainActor in receive(level) }
-        }
-    }
-
     private func refreshAudio() {
         if active && audioReady { timeout?.cancel() }
         mic?.isEnabled = active && audioReady && !muted && !interrupted && !ending && !stopped
@@ -333,7 +325,6 @@ final class VoiceCall {
         peer?.delegate = nil
         channel?.close()
         peer?.close()
-        micSender = nil
         mic = nil
         channel = nil
         peer = nil

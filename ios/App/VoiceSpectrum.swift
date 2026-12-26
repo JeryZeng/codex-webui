@@ -133,10 +133,6 @@ final class VoiceSpectrum: UIView {
     weak var call: VoiceCall?
     private var sources = [false, false]
     private var foreground = true
-    private var micLevel: CGFloat = 0
-    private var lastSignal: TimeInterval = 0
-    private var lastPoll: TimeInterval = 0
-    private var pendingPoll: UUID?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -183,7 +179,6 @@ final class VoiceSpectrum: UIView {
 
     private func refresh() {
         let visible = foreground && window != nil
-        if !visible || !sources[0] { clearMeter() }
         call?.inputSamples.setEnabled(visible && sources[0])
         call?.outputSamples.setEnabled(visible && sources[1])
         for i in sources.indices where !visible || !sources[i] {
@@ -205,57 +200,10 @@ final class VoiceSpectrum: UIView {
         setNeedsLayout()
     }
 
-    private func clearMeter() {
-        pendingPoll = nil
-        lastPoll = 0
-        micLevel = 0
-        lastSignal = 0
-    }
-
-    // With only sender loudness available, use a stationary level meter.
-    // Each column has a fixed sensitivity. Quiet speech lights the peaks,
-    // louder syllables also lift the shorter columns. No scrolling history.
-    static func meterLevels(_ level: CGFloat) -> [CGFloat] {
-        let profile: [CGFloat] = [0.26, 0.51, 0.35, 0.69, 0.47, 0.85,
-                                  0.62, 0.41, 0.76, 1.0, 0.58, 0.84]
-        return (0..<VoiceBands.count).map { i in
-            let distance = min(i, VoiceBands.count - 1 - i)
-            let scale = profile[distance * profile.count / ((VoiceBands.count + 1) / 2)]
-            let threshold = (1 - scale) * 0.38
-            let amplitude = max(0, level - threshold) / (1 - threshold)
-            return amplitude * scale * scale
-        }
-    }
-
-    private func micBands(_ bands: [CGFloat], call: VoiceCall) -> [CGFloat] {
-        let now = ProcessInfo.processInfo.systemUptime
-        if bands.contains(where: { $0 > 0.01 }) {
-            if lastPoll != 0 { clearMeter() }
-            lastSignal = now
-            return bands
-        }
-        guard now - lastSignal >= 0.25 else { return bands }
-        if now - lastPoll >= 0.10 && (pendingPoll == nil || now - lastPoll >= 1) {
-            if pendingPoll != nil { micLevel = 0 }
-            let ticket = UUID()
-            pendingPoll = ticket
-            lastPoll = now
-            call.readMicLevel { [weak self] level in
-                guard let self, pendingPoll == ticket else { return }
-                pendingPoll = nil
-                let value = level ?? 0
-                let db = value.isFinite && value > 0 ? 20 * log10(value) : -72
-                micLevel = CGFloat(min(1, max(0, (db + 64) / 55)))
-            }
-        }
-        return Self.meterLevels(micLevel)
-    }
-
     private func tick() {
         guard let call else { return }
         for i in sources.indices where sources[i] {
-            let bands = i == 0 ? micBands(analyzer.levels(call.inputSamples), call: call)
-                               : analyzer.levels(call.outputSamples)
+            let bands = analyzer.levels(i == 0 ? call.inputSamples : call.outputSamples)
             for j in heights[i].indices {
                 let level = bands.isEmpty ? 0 : bands[j]
                 let speed: CGFloat = level > heights[i][j] ? 0.58 : 0.26
